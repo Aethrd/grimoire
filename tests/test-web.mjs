@@ -1685,6 +1685,88 @@ await t('pictures on a rendered site are fetched as they are, never rendered', a
   delete window.GrimoireWeb;
 });
 
+/* ── iNovelTranslation ─────────────────────────────────────────────────── */
+
+{
+  // A chapter's page as the site sends it: everything but the chapter.
+  const shell = (body) => `<!doctype html><html lang="en"><head><title>Ch. 250 - If Heaven And Earth Have No Love | iNovelTranslation</title>
+<script src="/_next/static/chunks/main.js"></script></head><body><div id="__next">
+<header><nav><a href="/">Home</a><a href="/series">Series</a><a href="/about">About</a><a href="/auth/login">Sign In</a></nav></header>
+<main><h1>Ch. 250 - If Heaven And Earth Have No Love, Nothing Would Be Born</h1><button>Open reading settings</button>
+${body}
+<section class="notes"><p>Translator: Onyx Blue. Editor: tyfcato. Thank you for reading! If you enjoy the novel, please consider rating it on Novelupdates and joining our Discord, where we post updates, schedules and teasers for the chapters that come next. Notes on names: the sect's names are kept in pinyin; the techniques are translated.</p></section>
+<section class="tiers"><h3>Support us</h3><p>Grand Master — $15/month: read twenty chapters ahead of everyone, a role on the Discord and our thanks in every chapter. Cultivator — $10/month: read ten chapters ahead of everyone, and a role on the Discord. Disciple — $5/month: read five chapters ahead of everyone. Pledge on Patreon, then link your account in the Discord to be given your role.</p></section>
+<section><h3>Comments</h3></section></main>
+<footer><a href="/terms">Terms</a><a href="/privacy">Privacy Policy</a><a href="https://discord.gg/x">Discord</a></footer></div>
+<script>self.__next_f.push([1,"..."])</script></body></html>`;
+  const BROKEN = '<div class="chapter-content"><p>This chapter is broken. Please report this on discord.</p></div>';
+  const LOADED = `<div class="chapter-content">${Array.from({ length: 24 }, (_, i) => `<p>The ${i + 1}th paragraph of the chapter, in which the brother teaches his little sister to breathe with the mountain and the river, and she laughs at him.</p>`).join('')}</div>`;
+  const CH = 'https://inoveltranslation.com/chapters/0bce5552-fe25-487a-8147-677f44992196';
+  const page = (body, rendered) => ({ url: CH, type: 'text/html', blob: new Blob([shell(body)]), rendered });
+
+  await t('iNovelTranslation: its chapter pages are read in the browser from the first; its contents page, and every other site, as before', async () => {
+    assert.equal(web.drawnInBrowser(CH), true);
+    assert.equal(web.drawnInBrowser('https://www.inoveltranslation.com/chapters/abc/'), true);
+    assert.equal(web.drawnInBrowser('https://inoveltranslation.com/novels/820220dd-dcad-4562-8930-8855d03766b9'), false, 'its contents page');
+    assert.equal(web.drawnInBrowser('https://inoveltranslation.com/'), false);
+    assert.equal(web.drawnInBrowser('https://notinoveltranslation.com/chapters/abc'), false);
+    assert.equal(web.drawnInBrowser('https://inoveltranslation.com.evil.example/chapters/abc'), false);
+    assert.equal(web.drawnInBrowser('https://other.example/chapters/abc'), false);
+    assert.equal(web.drawnInBrowser('not a url'), false);
+    // Through the app's own fetching: rendered, once -- not fetched first and then rendered.
+    const calls = [];
+    const send = (id, address, body) => {
+      const path = `data:text/html;base64,${Buffer.from(body).toString('base64')}`;
+      setTimeout(() => web.settleWeb(id, true, JSON.stringify({ url: address, status: 200, type: 'text/html', path })), 0);
+    };
+    window.GrimoireWeb = {
+      fetch: (id, address) => { calls.push(`fetch ${address}`); send(id, address, shell(LOADED)); },
+      render: (id, address) => { calls.push(`render ${address}`); send(id, address, shell(LOADED)); },
+      release() {},
+    };
+    await web.download(CH);
+    await web.download('https://inoveltranslation.com/novels/820220dd-dcad-4562-8930-8855d03766b9', { list: true });
+    await web.download('https://other.example/chapters/1');
+    assert.deepEqual(calls, [
+      `render ${CH}`,
+      'fetch https://inoveltranslation.com/novels/820220dd-dcad-4562-8930-8855d03766b9',
+      'fetch https://other.example/chapters/1',
+    ]);
+    delete window.GrimoireWeb;
+  });
+
+  await t('iNovelTranslation: "This chapter is broken" with no chapter is not loaded yet -- never the notes or the Patreon tiers kept in place of its words', async () => {
+    // Rendered, the words not come yet.
+    await assert.rejects(web.readPage({ url: CH, text: 'Ch. 250' }, 0, { fetchPage: async () => page(BROKEN, true) }),
+      (error) => error.notLoaded === true && !error.siteFailed);
+    // As sent, likewise (were it ever taken as sent).
+    await assert.rejects(web.readPage({ url: CH, text: 'Ch. 250' }, 0, { fetchPage: async () => page(BROKEN, false) }),
+      (error) => error.notLoaded === true);
+    // Loaded: the chapter, its words whole, and not the line, notes or tiers.
+    const read = await web.readPage({ url: CH, text: 'Ch. 250' }, 0, { fetchPage: async () => page(LOADED, true) });
+    assert.match(read.chapter.html, /The 1th paragraph of the chapter/);
+    assert.match(read.chapter.html, /The 24th paragraph of the chapter/);
+    assert.doesNotMatch(read.chapter.html, /chapter is broken/);
+    // The line left in the page beside a loaded chapter: the chapter kept, the line not.
+    const both = await web.readPage({ url: CH, text: 'Ch. 250' }, 0, {
+      fetchPage: async () => page(LOADED.replace('<div class="chapter-content">', '<div class="chapter-content"><p>This chapter is broken. Please report this on discord.</p>'), true),
+    });
+    assert.match(both.chapter.html, /The 24th paragraph/);
+    assert.doesNotMatch(both.chapter.html, /chapter is broken/);
+    assert.equal(web.stillBroken(CH, 'This chapter is broken. Please report this on discord.', 'x'.repeat(1499)), true);
+    assert.equal(web.stillBroken(CH, 'This chapter is broken. Please report this on discord.', 'x'.repeat(1500)), false);
+  });
+
+  await t('the same line on any other site is read as it always was', async () => {
+    const elsewhere = 'https://other.example/chapters/0bce5552';
+    const read = await web.readPage({ url: elsewhere, text: 'Ch. 250' }, 0, {
+      fetchPage: async () => ({ url: elsewhere, type: 'text/html', blob: new Blob([shell(LOADED.replace('<div class="chapter-content">', '<div class="chapter-content"><p>This chapter is broken. Please report this on discord.</p>'))]), rendered: false }),
+    });
+    assert.match(read.chapter.html, /This chapter is broken/, 'another site\'s words were changed');
+    assert.equal(web.stillBroken(elsewhere, 'This chapter is broken. Please report this on discord.', ''), false);
+  });
+}
+
 /* ── Pause & keep ─────────────────────────────────────────────────────── */
 
 await t('a download paused by hand keeps the chapters under way and leaves the rest', async () => {

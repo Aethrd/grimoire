@@ -105,6 +105,8 @@ async function downloadAs(url, options = {}) {
   const ocr = host && !options.list ? ocrMode(host) : null;
   // A picture book's episode: in the browser, always, walked through for its pictures.
   if (options.pictureBook && !options.list) return fetchNative('render', url, options);
+  // A site known to send its chapters without their words (inoveltranslation.com): in the browser from the first.
+  if (!options.list && drawnInBrowser(url)) return fetchNative('render', url, options);
   if (ocr === 'always' || ocr === 'auto') return fetchNative('render', url, { ...options, ocr });
   if (host && renderedHosts.has(host)) return fetchNative('render', url, options);
   /* A site the reader has said to read in the browser: its pages are put
@@ -133,6 +135,34 @@ async function downloadAs(url, options = {}) {
   } catch {
     return page; // what the site sent is still better than nothing
   }
+}
+
+/* ── iNovelTranslation: its chapters drawn in the browser ───────────────
+ *
+ * inoveltranslation.com sends a chapter's page whole but for the chapter:
+ * the menus, the translators' notes, the Patreon tiers -- and, where the
+ * words go, "This chapter is broken. Please report this on discord." until
+ * its script has fetched them. Too full to look like a frame (scriptBuilt),
+ * the page was taken as sent: a chapter failed, or kept the notes or the
+ * tiers for its words. Its chapters are read in the browser from the first
+ * -- once each, as a reader's browser asks for them -- and one still showing
+ * that line, without a chapter's length of words, is not loaded yet: asked
+ * for again, more patiently, never kept. This site only: every other is
+ * read as it was. Its contents page is sent whole, and read as sent.
+ */
+const INOVEL_HOST = /(^|\.)inoveltranslation\.com$/i;
+const INOVEL_BROKEN = /this chapter is broken\.?\s*please report this on discord/i;
+/** A chapter is thousands of characters; the notes and tiers around one, a few hundred. */
+const INOVEL_CHAPTER_MIN = 1500;
+export function drawnInBrowser(url) {
+  try {
+    const page = new URL(url);
+    return INOVEL_HOST.test(page.hostname) && /^\/chapters\/[^/]+\/?$/.test(page.pathname);
+  } catch { return false; }
+}
+/** The site's placeholder for words still to come, with no chapter beside it. */
+export function stillBroken(url, pageText, storyText) {
+  return drawnInBrowser(url) && INOVEL_BROKEN.test(tidy(pageText)) && tidy(storyText).length < INOVEL_CHAPTER_MIN;
 }
 
 /* ── pages built by script ────────────────────────────────────────────
@@ -2557,6 +2587,18 @@ export async function readPage(link, index, {
   let further = nextPageOf(doc, page.url);
   const story = (wordpress && wordPressStory(doc)) || findStory(doc);
   stripPageLinks(story);
+  // iNovelTranslation's "This chapter is broken" with no chapter beside it: its words not come yet.
+  if (drawnInBrowser(link.url)) {
+    const shown = doc.body?.cloneNode(true);
+    for (const node of shown?.querySelectorAll('script, style, noscript, template') || []) node.remove();
+    if (stillBroken(link.url, shown?.textContent, story?.textContent)) {
+      throw notLoadedYet(link.url, heldText || 'This chapter is broken. Please report this on discord.');
+    }
+    // Loaded, the line is not part of the chapter wherever it was left.
+    for (const node of [...(story?.querySelectorAll('p, div, span') || [])].reverse()) {
+      if (INOVEL_BROKEN.test(tidy(node.textContent)) && tidy(node.textContent).length < 120) node.remove();
+    }
+  }
   /* A chapter a site loads after the page opens can be caught before it has
    * arrived, the page all there but the story. Nothing so short is a
    * chapter, so it is asked for again, more patiently each time, and the
