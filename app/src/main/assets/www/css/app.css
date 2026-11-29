@@ -3043,6 +3043,9 @@ details.auto-backup[open] > summary { margin-bottom: 6px; }
 .check-item[data-sev="✗"] .sev { color: var(--danger, #d4544c); }
 .check-item[data-sev="?"] .sev { color: var(--accent); }
 .check-item[data-sev="·"] .sev { color: var(--muted); }
+/* Which findings are shown: inside the sheet's own margins. */
+.check-filter { padding: 2px 0 10px; flex: none; flex-wrap: wrap; overflow: visible; }
+.check-filter .chip:disabled { opacity: .4; }
 .check-item .where { color: var(--muted); font-size: 12px; }
 .check-item .ex { grid-column: 2; font: 12px/1.45 var(--font-ui); color: var(--muted); white-space: pre-wrap;
   overflow-wrap: anywhere; }

@@ -400,6 +400,14 @@ await t('a book checked for what goes wrong in a download: gaps, typos, duplicat
   assert.match(app, /check\.boundariesText\(res\)/);
   const html = read('app/src/main/assets/www/index.html');
   assert.match(html, /id="check-sheet"/);
+  // Shown by kind: problems (✗), things to look at (?), notes (·) -- a kind alone, or several, or all.
+  assert.match(html, /<div class="chip-row check-filter" id="check-filter" role="group" aria-label="Show"><\/div>\s*<div class="check-list" id="check-list">/);
+  assert.match(app, /const CHECK_KINDS = \[\['✗', 'Problems'\], \['\?', 'Check these'\], \['·', 'Notes'\]\];/);
+  assert.match(app, /if \(all\) checkShown = new Set\(\[sev\]\);\s*else if \(checkShown\.has\(sev\)\) checkShown\.delete\(sev\);\s*else checkShown\.add\(sev\);/);
+  assert.match(app, /if \(!present\.some\(\(kind\) => checkShown\.has\(kind\)\)\) checkShown = new Set/);
+  assert.match(app, /if \(!xs\.length \|\| \(!all && !checkShown\.has\(sev\)\)\) continue;/);
+  // The report saved is every finding, whatever is shown.
+  assert.match(app, /el\('check-save'\)\.onclick = \(\) => save\(check\.reportText\(res\), /);
 });
 
 await t('a Syosetu PDF itself, read by its columns: paragraphs, blank lines, page breaks mended, furigana and page numbers out', async () => {

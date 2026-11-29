@@ -1929,6 +1929,13 @@ async function checkBook(book) {
   showCheck(book, res);
 }
 
+/* What the check's list shows: problems (✗), things to look at (?), notes
+ * (·). All of them to begin with; a kind tapped, that kind alone; more
+ * tapped, those too. Kept while the app is open, from book to book. The
+ * saved report is every finding, whatever is shown. */
+const CHECK_KINDS = [['✗', 'Problems'], ['?', 'Check these'], ['·', 'Notes']];
+let checkShown = new Set(CHECK_KINDS.map(([sev]) => sev));
+
 function showCheck(book, res) {
   const sheet = el('check-sheet');
   const name = library.displayTitle(book);
@@ -1938,38 +1945,71 @@ function showCheck(book, res) {
   el('check-summary').textContent = `${check.summaryLine(res.summary)}. `
     + (!problems && !looks ? 'No problems found.' : `${problems} problem${problems === 1 ? '' : 's'}, ${looks} to look at.`);
   const list = el('check-list');
-  list.innerHTML = '';
-  for (const [sev, head] of [['✗', 'Problems'], ['?', 'Check these'], ['·', 'Notes']]) {
-    const xs = res.items.filter((x) => x.sev === sev);
-    if (!xs.length) continue;
-    const h = document.createElement('p');
-    h.className = 'check-head';
-    h.textContent = `${head} (${xs.length})`;
-    list.appendChild(h);
-    for (const x of xs) {
-      const row = document.createElement('button');
-      row.className = 'check-item';
-      row.dataset.sev = sev;
-      row.innerHTML = `<span class="sev">${escapeText(sev)}</span><span>${x.where ? `<span class="where">${escapeText(x.where)}</span> ` : ''}${escapeText(x.msg)}</span>`
-        + (x.excerpt.length ? `<span class="ex">${escapeText(x.excerpt.join('\n'))}</span>` : '');
-      // "#12 …": the twelfth chapter, opened there.
-      const at = /^#(\d+)\b/.exec(x.where || '');
-      const chapter = at ? res.chapters[Number(at[1]) - 1] : null;
-      if (chapter) {
-        row.classList.add('goes');
-        row.title = 'Open the book at this chapter';
-        row.onclick = () => { sheet.hidden = true; openBook(book, { chapter: chapter.index }); };
-      } else row.tabIndex = -1;
-      list.appendChild(row);
+  const filter = el('check-filter');
+  const counts = Object.fromEntries(CHECK_KINDS.map(([sev]) => [sev, res.items.filter((x) => x.sev === sev).length]));
+  const paint = () => {
+    // A kind this book has none of is not what hides the rest.
+    const present = CHECK_KINDS.map(([sev]) => sev).filter((sev) => counts[sev]);
+    const showing = present.filter((sev) => checkShown.has(sev));
+    const all = !showing.length || showing.length === present.length;
+    filter.innerHTML = '';
+    filter.hidden = present.length < 2;
+    const chip = (label, pressed, onclick, sev = null) => {
+      const button = document.createElement('button');
+      button.className = 'chip';
+      if (sev) button.dataset.sev = sev;
+      button.textContent = label;
+      button.setAttribute('aria-pressed', String(pressed));
+      button.onclick = onclick;
+      filter.appendChild(button);
+      return button;
+    };
+    chip(`All ${res.items.length}`, all, () => { checkShown = new Set(CHECK_KINDS.map(([sev]) => sev)); paint(); });
+    for (const [sev, head] of CHECK_KINDS) {
+      const button = chip(`${sev} ${head} ${counts[sev]}`, !all && checkShown.has(sev), () => {
+        if (all) checkShown = new Set([sev]);
+        else if (checkShown.has(sev)) checkShown.delete(sev);
+        else checkShown.add(sev);
+        // Nothing left chosen: everything, rather than an empty list.
+        if (!present.some((kind) => checkShown.has(kind))) checkShown = new Set(CHECK_KINDS.map(([kind]) => kind));
+        paint();
+      }, sev);
+      button.disabled = !counts[sev];
     }
-  }
+    list.innerHTML = '';
+    for (const [sev, head] of CHECK_KINDS) {
+      const xs = res.items.filter((x) => x.sev === sev);
+      if (!xs.length || (!all && !checkShown.has(sev))) continue;
+      const h = document.createElement('p');
+      h.className = 'check-head';
+      h.textContent = `${head} (${xs.length})`;
+      list.appendChild(h);
+      for (const x of xs) {
+        const row = document.createElement('button');
+        row.className = 'check-item';
+        row.dataset.sev = sev;
+        row.innerHTML = `<span class="sev">${escapeText(sev)}</span><span>${x.where ? `<span class="where">${escapeText(x.where)}</span> ` : ''}${escapeText(x.msg)}</span>`
+          + (x.excerpt.length ? `<span class="ex">${escapeText(x.excerpt.join('\n'))}</span>` : '');
+        // "#12 …": the twelfth chapter, opened there.
+        const at = /^#(\d+)\b/.exec(x.where || '');
+        const chapter = at ? res.chapters[Number(at[1]) - 1] : null;
+        if (chapter) {
+          row.classList.add('goes');
+          row.title = 'Open the book at this chapter';
+          row.onclick = () => { sheet.hidden = true; openBook(book, { chapter: chapter.index }); };
+        } else row.tabIndex = -1;
+        list.appendChild(row);
+      }
+    }
+    list.scrollTop = 0;
+  };
+  paint();
   if (!res.items.length) {
     const ok = document.createElement('p');
     ok.className = 'check-ok';
     ok.textContent = 'Nothing found: no gaps, repeats, empty or cut-off chapters, and no site text.';
     list.appendChild(ok);
   }
-  list.scrollTop = 0;
   const safe = name.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 80) || 'book';
   const save = (text, file) => writeOut(new Blob([text], { type: 'text/plain' }), file, 'text/plain')
     .catch((error) => toast(`Not saved: ${error.message || error}`, 6000));
