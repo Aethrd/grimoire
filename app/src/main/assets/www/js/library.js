@@ -1306,6 +1306,7 @@ export async function renderShelf(handlers) {
   let visible = all.filter((b) =>
     (!b.importing || isDownloading(b)) && !carriedOn.has(b.id)
     && !b.transient && !b.binnedAt && (!b.inVault || vaultUnlocked));
+  indexBookNames(visible);
 
   // The main shelf leaves out hidden folders. Opened from Folders, a folder
   // shows what is in it, hidden or not -- that is the way in.
@@ -1324,6 +1325,12 @@ export async function renderShelf(handlers) {
   // sorts like one -- including on how many editions it holds.
   const sorted = sortBooks(
     collapseBundles(visible, settings.sort.group), settings.sort.keys);
+  // Which tile shows each book: its own, or its bundle's.
+  tileOf = new Map();
+  for (const book of sorted) {
+    tileOf.set(book.id, book.id);
+    for (const member of book.bundle || []) tileOf.set(member.id, book.id);
+  }
   const groups = groupBooks(sorted, settings.sort.group);
 
   const shelf = el('shelf');
@@ -1386,6 +1393,101 @@ export async function renderShelf(handlers) {
   await renderContinueCard(sorted, onOpen);
   await renderViewChips(folder);
   applyTitleTranslations(sorted, settings);
+}
+
+/* ── a book named in a notice ─────────────────────────────────────────────
+ * Notices name a book in quotes -- “My Wife is the Demonic Cult Leader” is
+ * done. A name in quotes that is a book's here becomes a way to it on the
+ * shelf (app.js goToBookOnShelf). Only books that are on it, or in a folder
+ * of it: not one in the Bin, nor one in the Vault while it is locked -- a
+ * notice is no way into the Vault. A name shared by several books is the one
+ * read, or else added, last. */
+let namedBooks = new Map();
+let tileOf = new Map();
+const nameKey = (text) => String(text || '').normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
+
+function indexBookNames(books) {
+  const named = new Map();
+  const lately = (book) => Math.max(book.lastReadAt || 0, book.addedAt || 0);
+  for (const book of books) {
+    for (const name of new Set([book.title, displayTitle(book)].map(nameKey))) {
+      if (!name) continue;
+      const had = named.get(name);
+      if (!had || lately(book) > lately(had)) named.set(name, book);
+    }
+  }
+  namedBooks = new Map([...named].map(([name, book]) => [name, { id: book.id, inVault: !!book.inVault }]));
+}
+
+/** The books afresh, for a notice painted before the shelf was ever drawn. */
+export async function refreshBookNames() {
+  const all = await store.all('books');
+  indexBookNames(all.filter((b) => (!b.importing || isDownloading(b)) && !b.transient && !b.binnedAt && (!b.inVault || vaultUnlocked)));
+}
+
+/**
+ * A notice's words in pieces: plain, and a book's name (with its id) where a
+ * name in quotes is a book's. The quotes stay plain; only the name is the way.
+ */
+export function bookNamesIn(text) {
+  const words = String(text ?? '');
+  const parts = [];
+  let from = 0;
+  for (const match of words.matchAll(/“([^“”]{1,300})”/g)) {
+    const named = namedBooks.get(nameKey(match[1]));
+    // The Vault locked since the names were taken: its books are no names here.
+    if (!named || (named.inVault && !vaultUnlocked)) continue;
+    const id = named.id;
+    const start = match.index + 1;
+    if (start > from) parts.push({ text: words.slice(from, start) });
+    parts.push({ text: match[1], book: id });
+    from = start + match[1].length;
+  }
+  if (from < words.length || !parts.length) parts.push({ text: words.slice(from) });
+  return parts;
+}
+
+/** The folder the shelf must show for a book to be on it: as it is, the main shelf, or the hidden folder it is in. */
+export function folderShowing(book, folder, settings) {
+  const where = book.folder || '';
+  if (folder != null && (folder === '' ? !where : where === folder || where.startsWith(`${folder}/`))) return folder;
+  return offShelf(book, hiddenFolderList(settings)) ? where : null;
+}
+
+/**
+ * The book's tile on the shelf as drawn, brought to the middle of the
+ * screen -- most of the way at once, the last of it glided, so a book six
+ * hundred down is there in a moment and still seen arriving -- and lit
+ * briefly. False when it is not on the shelf as drawn.
+ */
+export function revealBook(id) {
+  const shown = tileOf.get(id) ?? id;
+  // A book's number, in quotes: nothing in it to escape.
+  if (!/^\d+$/.test(String(shown))) return false;
+  const tile = document.querySelector(`#shelf .tile[data-book="${shown}"]`);
+  if (!tile) return false;
+  let scroller = tile.parentElement;
+  while (scroller && scroller !== document.body) {
+    const style = getComputedStyle(scroller);
+    if (/(auto|scroll)/.test(style.overflowY) && scroller.scrollHeight > scroller.clientHeight) break;
+    scroller = scroller.parentElement;
+  }
+  if (!scroller || scroller === document.body) scroller = document.scrollingElement || document.documentElement;
+  const view = scroller === document.scrollingElement ? window.innerHeight : scroller.clientHeight;
+  const top = scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top;
+  const box = tile.getBoundingClientRect();
+  const goal = Math.max(0, Math.min(scroller.scrollHeight - view,
+    scroller.scrollTop + (box.top - top) - (view - box.height) / 2));
+  const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const far = goal - scroller.scrollTop;
+  if (!calm && Math.abs(far) > view) scroller.scrollTop = goal - Math.sign(far) * view * 0.8;
+  if (calm || typeof scroller.scrollTo !== 'function') scroller.scrollTop = goal;
+  else scroller.scrollTo({ top: goal, behavior: 'smooth' });
+  tile.classList.remove('found');
+  void tile.offsetWidth;
+  tile.classList.add('found');
+  setTimeout(() => tile.classList.remove('found'), 1800);
+  return true;
 }
 
 /** Saved views are filter, sort and group snapshots kept as chips above the

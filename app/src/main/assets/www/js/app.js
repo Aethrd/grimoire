@@ -1980,6 +1980,42 @@ function showCheck(book, res) {
   sheet.hidden = false;
 }
 
+/* ── a book named in a notice: tapped, the book on the shelf ─────────────
+ * The notices put away, the shelf shown -- the folder it is in, if the shelf
+ * is showing another or it is in a hidden one -- and the book brought to the
+ * middle of the screen and lit (library.revealBook). */
+async function goToBookOnShelf(id) {
+  el('notices-sheet').hidden = true;
+  screens.dismissToast();
+  const book = await store.get('books', id).catch(() => null);
+  if (!book || book.binnedAt || book.transient || (book.inVault && !library.vaultUnlocked)) {
+    toast('That book is not on the shelf any more');
+    return;
+  }
+  const folder = library.folderShowing(book, activeFolder, await store.settings());
+  if (folder !== activeFolder) {
+    activeFolder = folder;
+    store.saveSettings({ shelfFolder: folder }).catch(() => {});
+    shelfStale = true;
+  }
+  if (current !== 'library') await show('library');
+  if (current !== 'library') return;
+  if (shelfStale || shelfDrawing || !library.revealBook(id)) {
+    await refreshShelf();
+    // Drawn, and laid out, before it is looked for.
+    await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    if (!library.revealBook(id)) toast(`“${library.displayTitle(book)}” is not on the shelf just now — it may still be coming in`);
+  }
+}
+/* In the list of notices, always. In one that pops up, not while a book is
+ * open to read: a tap on a notice there has only ever put it away, and a
+ * stray one would have taken the reader out of the book to the shelf. */
+screens.setBookLinks({
+  find: (text) => library.bookNamesIn(text),
+  open: (id) => { goToBookOnShelf(id).catch(() => {}); },
+  inPopup: () => current !== 'reader',
+});
+
 /* ── recent notices (screens.js keeps them: a day, in memory) ───────────── */
 
 function paintNoticesBell() {
@@ -2027,8 +2063,12 @@ function paintNotices() {
     row.className = `notice-row${entry.kind ? ` ${entry.kind}` : ''}${off.has(entry.topic || 'other') ? ' off' : ''}`;
     row.dataset.topic = entry.topic || 'other';
     row.innerHTML = `<span class="mark">${entry.kind === 'failed' ? '✕' : entry.kind === 'done' ? '✓' : '•'}</span>`
-      + `<span class="text">${escapeText(entry.text)}${entry.repeat > 1 ? ` <span class="muted">(×${entry.repeat})</span>` : ''}</span>`
+      + `<span class="text"></span>`
       + `<span class="when">${escapeText(noticeWhen(entry.at))}</span>`;
+    // A book named in it is a way to the book on the shelf.
+    const words = row.querySelector('.text');
+    screens.putNoticeText(words, entry.text);
+    if (entry.repeat > 1) words.insertAdjacentHTML('beforeend', ` <span class="muted">(×${entry.repeat})</span>`);
     list.appendChild(row);
   }
   if (hidden || noticesShowHidden) {
@@ -2071,6 +2111,8 @@ function openNotices() {
   paintNoticeTopics();
   screens.dismissToast();   // they are all in the list; the one on screen would only cover it
   paintNotices();
+  // Opened at once; the names in it found afresh just after (a book come or gone since the shelf was drawn).
+  library.refreshBookNames().then(() => { if (!sheet.hidden) paintNotices(); }).catch(() => {});
   el('notices-list').scrollTop = 0;
   el('notices-clear').onclick = () => { screens.clearNotices(); paintNotices(); paintNoticesBell(); };
   el('notices-close').onclick = () => { sheet.hidden = true; };

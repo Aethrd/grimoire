@@ -1320,6 +1320,37 @@ export function onNotices(fn) { listeners.add(fn); return () => listeners.delete
 let onHold = null;
 export function onToastHold(fn) { onHold = fn; }
 
+/* A book named in a notice, as a way to it (set by the app: library.bookNamesIn
+ * to find them, and going to the book on the shelf). */
+let bookLinks = null;
+export function setBookLinks(links) { bookLinks = links; }
+
+/** A notice's words into a node: plain text, with each book's name in it a link to the book on the shelf. */
+export function putNoticeText(node, text, { popup = false } = {}) {
+  let parts = [{ text }];
+  let linking = !!bookLinks?.find;
+  try { if (linking && popup && bookLinks.inPopup) linking = !!bookLinks.inPopup(); } catch { linking = false; }
+  try { if (linking) parts = bookLinks.find(text); } catch { parts = [{ text }]; }
+  if (!parts.some((part) => part.book != null)) { node.textContent = text; return; }
+  node.textContent = '';
+  for (const part of parts) {
+    if (part.book == null) { node.appendChild(document.createTextNode(part.text)); continue; }
+    const link = document.createElement('a');
+    link.className = 'book-link';
+    link.href = '#';
+    link.dataset.book = String(part.book);
+    link.textContent = part.text;
+    link.title = 'Show it on the shelf';
+    link.addEventListener('click', (event) => {
+      event.preventDefault();
+      // Not the tap that puts the notice away, nor the one behind it.
+      event.stopPropagation();
+      bookLinks?.open?.(part.book);
+    });
+    node.appendChild(link);
+  }
+}
+
 /**
  * @param message  what to say
  * @param ms       how long this line stays
@@ -1383,8 +1414,8 @@ function paintToast(node) {
   // Its colour: the kind of the one notice, or of the newest of several.
   node.dataset.topic = lines[lines.length - 1].topic || 'other';
   if (one) {
-    // A single plain notice looks exactly as it always did.
-    node.textContent = lines[0].repeat > 1 ? `${lines[0].text} (×${lines[0].repeat})` : lines[0].text;
+    // A single plain notice looks exactly as it always did -- but for a book named in it, a way to the book.
+    putNoticeText(node, lines[0].repeat > 1 ? `${lines[0].text} (×${lines[0].repeat})` : lines[0].text, { popup: true });
   } else {
     node.innerHTML = '';
     for (const line of lines) {
@@ -1398,7 +1429,7 @@ function paintToast(node) {
         row.appendChild(mark);
       }
       const words = document.createElement('span');
-      words.textContent = line.repeat > 1 ? `${line.text} (×${line.repeat})` : line.text;
+      putNoticeText(words, line.repeat > 1 ? `${line.text} (×${line.repeat})` : line.text, { popup: true });
       row.appendChild(words);
       node.appendChild(row);
     }
