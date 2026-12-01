@@ -359,6 +359,77 @@ await t('a Syosetu PDF made into an EPUB, rebuilt: a chapter an episode, cleaned
   assert.match(app, /el\('build-syosetu'\)\.onclick = \(\) => \{ syosetuOn = !syosetuOn; paintSyosetu\(\); \};/);
 });
 
+await t('the check, told by a finished book (101번째 용사가 되었다): what is so by design said once, never doubted -- and what is wrong still caught', async () => {
+  /* Its report was 9 problems and 41 to look at, every one a false alarm:
+   * an interlude series "missing" its earlier parts each time it came
+   * round, its short entries "cut", the section pages "EMPTY", fan art and
+   * illustration posts "very short", a notice on paid platforms a "locked
+   * page", "26화 이후의 시점입니다!" a heading, ":D" an unfinished sentence,
+   * a game's messages "duplicated", "선작" told of in a story "site text".
+   * And it missed the one real fault, in the book as downloaded: the
+   * author's posts before the prologue. */
+  const check = await import(new URL('../app/src/main/assets/www/js/check.js', import.meta.url).href);
+  const prose = (n, k = 12) => Array.from({ length: k }, (_, j) => `그는 ${n}번째 날의 ${j + 1}번째 일을 천천히 끝냈다. 하늘은 맑고 바람은 조용했다. 그리고 다시 길을 나섰다.`);
+  const ch = (title, lines) => ({ file: `${title}.xhtml`, title, lines: [title, ...lines], imgs: 0 });
+  const run = (chapters) => {
+    const res = check.analyse({ meta: { title: '용사', creator: '작가', language: 'ko' }, chapters, toc: chapters.map((c) => [c.file, c.title]), names: new Set(chapters.map((c) => c.file)), missingImgs: [], coverDupes: [] });
+    const said = (sev, rx) => res.items.some((x) => x.sev === sev && rx.test(`${x.where} ${x.msg} ${x.excerpt.join(' ')}`));
+    return { res, said, text: check.reportText(res) };
+  };
+  const finished = [
+    ch('본편', []),
+    ch('프롤로그', prose(0)),
+    ch('거래 (1)', prose(1)), ch('외부의 기록 (1)', ['제목: 뉴비 신기한 npc 봤음.', '작성자: ㅇㅇ', '<내용> 공략대로 했는데 이상한 애가 있음.']),
+    ch('거래 (2)', prose(2)), ch('유서라 (1)', prose(3)), ch('외부의 기록 (2)', ['방송일자: 2021.07.09', '[비에 젖어 체온이 떨어졌습니다.]', '- ? -']),
+    ch('유서라 (2)', [...prose(4), '[레조넌스의 공명으로 화살 3발이 공명합니다.]', '[레조넌스의 공명으로 화살 3발이 공명합니다.]', '[레조넌스의 공명으로 화살 3발이 공명합니다.]', '그는 숨을 골랐다.', '[레조넌스의 공명으로 화살 3발이 공명합니다.]', '[레조넌스의 공명으로 화살 3발이 공명합니다.]', '[레조넌스의 공명으로 화살 3발이 공명합니다.]']),
+    ch('검술', prose(5)), ch('외부의 기록 (3)', ['제목: 이거 왜 이럼?', '<내용> 나 기억 나냐?', '작성자: ㅇㅇ']),
+    ch('결전', [...prose(6), '선작 5천을 찍었다던가요?']),
+    ch('외전 · 작가 공지 · 일러스트', []),
+    ch('와이스 씨의 여관일기 (완)', ['26화 이후의 시점입니다!', ...prose(7)]),
+    ch('단체 일러스트', ['이번에도 물뱀 작가님께서 수고해주셨습니다!']),
+    ch('101용사콘이 출시되었습니다!', ['독자님들을 위해 준비한 알찬 구성!', '많이 사랑해주세용! :D']),
+    ch('신작 공지', ['안녕하세요. 완결 이후 오랜만이네요.', '저는 편결(편당결제) 플랫폼을 경험해보고자 다녀왔습니다.', '그렇지만 결국 돌아왔습니다.']),
+  ];
+  const ok = run(finished);
+  assert.equal(ok.res.items.filter((x) => x.sev === '✗').length, 0, ok.text);
+  assert.ok(!ok.said('?', /starts at part|earlier part missing/), ok.text);
+  assert.ok(!ok.said('?', /very short|short:/), ok.text);
+  assert.ok(!ok.said('?', /ends without finishing/), ok.text);
+  assert.ok(!ok.said('?', /lines repeated|site\/translator/), ok.text);
+  assert.ok(ok.said('·', /"외부의 기록": 3 short entries between the chapters .* short by design/), ok.text);
+  assert.ok(ok.said('·', /#1 본편 section heading page/), ok.text);
+  assert.ok(ok.said('·', /단체 일러스트 author's post/), ok.text);
+  assert.ok(ok.said('·', /신작 공지 author notice/), ok.text);
+  assert.ok(ok.said('·', /3 system messages repeated/), ok.text);
+
+  // As downloaded: the posts and the afterword before the prologue -- the one real fault.
+  const downloaded = run([ch('일러스트 모음', ['앨런의 유년기 모습입니다!']), ch('본편 완결 후기 + 앞으로의 계획', prose(9, 3)), ch('신작 공지', ['안녕하세요.']), ...finished.slice(0, 12)]);
+  assert.ok(downloaded.said('✗', /#1–#3 3 author notices \/ posts before the story begins — .*an afterword among them \(spoilers\)/), downloaded.text);
+  // An afterword with the story going on after it.
+  const middle = run([ch('프롤로그', prose(0)), ch('1화', prose(1)), ch('완결 후기', prose(2, 3)), ch('2화', prose(2)), ch('3화', prose(3)), ch('4화', prose(4))]);
+  assert.ok(middle.said('?', /완결 후기 an afterword with 3 story chapters after it/), middle.text);
+
+  // And what is wrong is still said.
+  const wrong = run([
+    ch('프롤로그', prose(0)),
+    ch('거래 (1)', prose(1)), ch('외부의 기록 (1)', ['짧은 기록이다.', '작성자: ㅇㅇ']),
+    ch('거래 (2)', prose(2)), ch('외부의 기록 (3)', ['짧은 기록이다.', '작성자: ㅇㅇ']),     // (2) of the series never came
+    ch('여정', prose(11)), ch('귀환', prose(12)), ch('재회', prose(13)), ch('출발', prose(14)),
+    ch('검술 (1)', ['그는 칼을 들었다.']), ch('검술 (2)', ['그는 칼을 내렸다.']), ch('검술 (3)', ['그는 웃었다.']),   // an arc cut short, one after another
+    ch('9화', ['로그인 후 이용 가능합니다. 유료 회차입니다.']),                               // locked
+    ch('결계', [...prose(5), '27화 결계의 바깥', ...prose(6)]),                             // a heading inside
+    ch('시련', [...prose(7).slice(0, 11), '그리고 그는 문을 열고,']),                       // cut on a comma
+    ch('성유물', [...prose(8), '선작과 추천 부탁드립니다!']),                                // a request: site text
+  ]);
+  assert.ok(wrong.said('✗', /외부의 기록 \(3\) part \(3\) comes after \(1\) of the same series — part 2 missing/), wrong.text);
+  assert.ok(wrong.said('✗', /검술 \(1\) very short/), wrong.text);
+  assert.ok(wrong.said('✗', /9화 looks like a placeholder \/ locked page/), wrong.text);
+  assert.ok(wrong.said('✗', /결계 chapter heading in the middle of the chapter/), wrong.text);
+  assert.ok(wrong.said('?', /시련 ends without finishing the sentence/), wrong.text);
+  assert.ok(wrong.said('?', /성유물 site\/translator text\?/), wrong.text);
+  assert.ok(!wrong.said('·', /short by design/), 'a series that skipped a part was called short by design');
+});
+
 await t('a book checked for what goes wrong in a download: gaps, typos, duplicates, placeholders, cut chapters, site text -- as epub_check.py does', async () => {
   const check = await import(new URL('../app/src/main/assets/www/js/check.js', import.meta.url).href);
   const prose = (n) => Array.from({ length: 12 }, (_, k) => `그는 ${n}번째 날의 ${k + 1}번째 일을 천천히 끝냈다. 하늘은 맑고 바람은 조용했다.`);

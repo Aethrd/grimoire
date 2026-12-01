@@ -77,9 +77,24 @@ const JUNK = new RegExp('(https?://|www\\.[a-z]|\\b[a-z0-9-]+\\.(?:com|net|org|i
   + 'previous chapter|next chapter|no (?:previous|next) chapter|table of contents|suggest an edit|'
   + 'read (?:the )?(?:latest|more) (?:chapters? )?(?:at|on)|read (?:it|this) (?:at|on) \\S+\\.(?:com|net|org)|support (?:us|me|the translator)|join our (?:discord|patreon|server|community)|'
   + 'novelupdates|wuxiaworld|webnovel\\.com|royalroad|'
-  + '무단\\s*(?:전재|복제|배포)|다음\\s*화\\s*보기|이전\\s*화|선작|추천\\s*부탁|댓글\\s*부탁|'
+  + '무단\\s*(?:전재|복제|배포)|다음\\s*화\\s*보기|이전\\s*화|선작\\s*(?:(?:과|와|,|및|이랑|하고)\\s*)?(?:추천|댓글|부탁)|추천\\s*부탁|댓글\\s*부탁|'
   + '精校|最新章节|请收藏|本章未完|点击下一页|手机阅读|笔趣阁|求月票|求推荐票|求订阅|天才一秒|百度搜索|'
   + 'ブックマーク|ポイント評価|誤字報告|感想をお待ち|溫馨提示|温馨提示|加入書架|加入书架|我的書架|我的书架|VIP會員|VIP会员|章節報錯|章节报错|免廣告|免广告|書友|书友群)', 'iu');
+/* An author's post, not a chapter: pictures, fan art, goods, thanks -- short by nature. */
+const EXTRA = /(일러스트|삽화|팬\s*아트|축전|굿즈|이모티콘|용사콘|출시|이벤트|감사\s*(?:인사|드립니다)|illustrations?|fan\s*-?\s*art|artwork|merch|giveaway|插图|插圖|插画|插畫|イラスト|ファンアート|挿絵)/iu;
+/* A page that only heads a section of the book: 본편, 외전, Part 2, Volume 3, 第一卷. */
+const DIVIDER = new RegExp(`^\\s*(?:본편|외전|부록|번외편?|특별편|작가\\s*공지|(?:제\\s*)?\\d+\\s*(?:부|권)|(?:part|volume|vol\\.|book|arc|season)\\s*[\\dIVX]+|第\\s*[${CJK_NUM}]+\\s*[卷部篇])(?:\\s*[·・,，/&+]\\s*\\S.{0,30})?\\s*$`, 'iu');
+/* The end of the series said in a title: an afterword is the book's end, wherever it is. */
+const WRAP_UP = /(완결\s*후기|완결\s*(?:인사|공지)|후기|afterword|完本感言|完结感言|完結感言|あとがき|신작\s*공지|차기작)/iu;
+/* Where the story begins. */
+/* A title that says the piece is complete: "(완)", "完", "(End)". */
+const FINISHED = /(?:[(（[［]\s*(?:완|완결|끝|完|完結|完结|end|fin)\s*[)）\]］]|\b(?:the\s+)?end|完)\s*$/iu;
+const PROLOGUE = /(프롤로그|서장|prologue|序章|序幕|楔子|引子|プロローグ)/iu;
+/* A game's or a system's message, in brackets: such lines repeat by design. */
+const SYSTEM_LINE = /^\s*(?:\[[^\n]{2,}\]|［[^\n]{2,}］|【[^\n]{2,}】|〔[^\n]{2,}〕|<[^\n]{2,}>|〈[^\n]{2,}〉|《[^\n]{2,}》)\s*$/u;   // not 「」『』: dialogue
+/* Emoticons at the end of a line, not the end of a sentence: :D ^^ ㅎㅎ T_T. */
+const EMOTICON_END = /(?:\s*(?:[:;=8xX][-'^]?[)(DPpOo3\]\[/\\|]+|\^[_-]?\^|T[_-]T|ㅠ+|ㅜ+|ㅎ+|ㅋ+|[♡♥❤️✨🎉😀-🙏🌀-🗿🤀-🧿]+))+\s*$/u;
+
 const MOJIBAKE = /(�|Ã[\x80-\xbf¡-¿]|â€|Â\s|ì[\x80-\xbf]|ë[\x80-\xbf]|ê[\x80-\xbf]|ã[\x80-\xbf]|&(?:nbsp|amp|lt|gt|quot|#\d+);|<\/?(?:p|br|div|span)\b)/u;
 
 const TERMINAL = new Set('.!?…。！？」』”’"\')）]】》〉〕~～—―-♪★☆*ㅋㅎㅠㅜㄷ:;>');
@@ -278,6 +293,10 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
     const labAll = [c.title, ...c.heads].join(' ');
     c.special = SPECIAL.test(labAll) && findNum(labAll) === null;
     c.side = SIDE.test(labAll);
+    // An author's post (pictures, fan art, goods), a page that only heads a section, the end-of-series afterword.
+    c.extra = EXTRA.test(labAll);
+    c.divider = [c.title, c.heads[0]].some((t) => t && len(t) <= 60 && DIVIDER.test(t));
+    c.wrapUp = WRAP_UP.test(labAll);
     c.nTitle = c.title ? findNum(c.title, true) : null;
     c.nText = null;
     for (const h of c.heads) { const n = findNum(h); if (n !== null && !ARC.test(h)) { c.nText = n; break; } }
@@ -299,12 +318,15 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
     c.arc = arc ? [parseInt(arc[1], 10), PART.exec(arc[2]) ? PART.exec(arc[2])[1] : arc[2]] : null;
   });
   const W = (c) => `#${c.i} ${clip(c.label, 50)}`;
-  const sizes = chs.filter((c) => c.size > 0 && !c.special).map((c) => c.size);
+  const sizes = chs.filter((c) => c.size > 0 && !c.special && !c.extra && !c.divider).map((c) => c.size);
   const med = sizes.length ? median(sizes) : 0;
   for (const c of chs) {   // placeholders and notices: said, but kept out of the numbering check
     const txt = c.story.join(' ');
     c.ph = c.size > 0 && c.size < Math.max(1500, 0.3 * med) ? (PLACEHOLDER.exec(txt)?.[0] ?? null) : null;
     c.notice = NOTICE.test(`${c.title} ${c.heads.join(' ')}`) && c.size < 0.6 * med;
+    /* Titled as a notice or a post, it is one: an author's word on paid
+     * platforms ("결제") read as a locked page was a false alarm. */
+    if (NOTICE.test(`${c.title} ${c.heads.join(' ')}`) || c.extra) c.ph = null;
   }
   const lang = scriptOf(chs.slice(0, 50).flatMap((c) => c.body).join(''));
 
@@ -400,18 +422,68 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
   }
 
   // ── parts (1)(2)(3) / 上中下
-  for (let k = 0; k + 1 < chs.length; k += 1) {
-    const a = chs[k]; const b = chs[k + 1];
+  /* Each series by its name, through the whole book: a part follows the
+   * last part of its own series wherever that was. Compared only with the
+   * chapter before it, a series that runs between others -- an interlude
+   * every few chapters, two arcs taking turns -- was "missing" its earlier
+   * part every time it came round, though nothing was. */
+  const partsSeen = new Map();   // series → the parts so far, as numbers
+  for (let k = 0; k < chs.length; k += 1) {
+    const a = k ? chs[k - 1] : null; const b = chs[k];
     if (!b.part) continue;
-    const same = (a.base === b.base && a.base) || (a.arc && b.arc && a.arc[0] === b.arc[0]);
+    const key = b.base || (b.arc ? `arc:${b.arc[0]}` : '');
+    const earlier = key ? partsSeen.get(key) : null;
+    const same = a && ((a.base === b.base && a.base) || (a.arc && b.arc && a.arc[0] === b.arc[0]));
     if (same && a.part) {
       const pa = pv(a.part, true); const pb = pv(b.part);
       if (a.part[0] in ORDER && b.part[0] in ORDER) {
         if (pb <= pa) R.add('✗', W(b), `part order ${a.part} → ${b.part}`);
       } else if (pb !== pa + 1) R.add('✗', W(b), `part (${a.part}) is followed by (${b.part})${pb > pa + 1 ? ' — part missing' : ''}`);
-    } else if (!same && !['1', '上', '一'].includes(b.part) && pv(b.part) > 1 && !(a.part && pv(b.part) === pv(a.part, true) + 1)
+    } else if (earlier && earlier.length && pv(b.part) === 1) {
+      partsSeen.set(key, []);       // begun again at (1): a new volume's series, not a repeat
+    } else if (earlier && earlier.length) {
+      const pb = pv(b.part);
+      const last = earlier[earlier.length - 1];
+      if (Number.isFinite(pb) && Number.isFinite(last) && !(b.part[0] in ORDER)) {
+        if (pb > last + 1) {
+          const miss = [];
+          for (let m = last + 1; m < pb && miss.length < 16; m += 1) miss.push(m);
+          R.add('✗', W(b), `part (${b.part}) comes after (${last}) of the same series — part${miss.length > 1 ? 's' : ''} ${miss.join(', ')} missing`);
+        } else if (pb <= last) {
+          R.add('?', W(b), `part (${b.part}) of a series already at (${last}) — repeated, or out of order?`);
+        }
+      }
+    } else if (a && !same && !['1', '上', '一'].includes(b.part) && pv(b.part) > 1 && !(a.part && pv(b.part) === pv(a.part, true) + 1)
       && !(a.base && b.base.startsWith(chars(a.base).slice(0, 4).join('')) && !a.part)) {
       R.add('?', W(b), `starts at part (${b.part}) — earlier part missing or renamed?`, `previous: ${clip(a.label, 60)}`);
+    }
+    if (key) {
+      if (!partsSeen.has(key)) partsSeen.set(key, []);
+      partsSeen.get(key).push(pv(b.part, true));
+    }
+  }
+
+  /* A series short by design: three or more entries, all short, coming
+   * between other chapters -- forum posts, letters, stream logs in the story.
+   * Said once; its entries not each called cut short. Short chapters one
+   * after another (an arc cut off) are not this, and are still each said. */
+  const shortSeries = new Set();
+  if (med) {
+    const bySeries = new Map();
+    for (const c of chs) {
+      if (!c.part || !c.base || c.size === 0) continue;
+      if (!bySeries.has(c.base)) bySeries.set(c.base, []);
+      bySeries.get(c.base).push(c);
+    }
+    for (const [base, members] of bySeries) {
+      if (members.length < 3) continue;
+      const between = members.every((c, k) => !k || c.i - members[k - 1].i > 1);
+      const typical = median(members.map((c) => c.size));
+      if (!between || typical >= 0.5 * med) continue;
+      shortSeries.add(base);
+      R.add('·', `#${members[0].i}…#${members[members.length - 1].i}`,
+        `"${clip(String(members[0].label).replace(/\s*[(（[［].*$/u, ''), 40)}": ${members.length} short entries between the chapters `
+        + `(typical ${commas(typical)} chars) — short by design (posts, letters, logs), not cut off`);
     }
   }
 
@@ -433,18 +505,26 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
     const txt = c.story.join(' ');
     if (c.size === 0) {
       if (c.imgs) continue;
+      // A page that only heads a section (본편, 외전 · 공지, Part 2): nothing missing from it.
+      if (c.divider) { R.add('·', W(c), 'section heading page (no text of its own)'); continue; }
       R.add(!c.special ? '✗' : '?', W(c), 'EMPTY chapter (no text)');
       continue;
     }
     const ph = c.ph;
     if (ph && findNum(c.title) === null && c.nText === null && !c.special && c.title) { stubNotices.push(c); continue; }
     if (c.notice && !ph) { R.add('·', W(c), `author notice / announcement (${commas(c.size)} chars)`, clip(txt, 100)); continue; }
+    // An author's post -- pictures, fan art, goods -- is short by nature.
+    if (c.extra && !ph && c.size < 0.5 * med) { R.add('·', W(c), `author's post (illustrations, fan art, news), ${commas(c.size)} chars`, clip(txt, 100)); continue; }
+    if (shortSeries.has(c.base) && c.part && !ph) continue;
     if (ph) { R.add('✗', W(c), `looks like a placeholder / locked page ("${ph}"), ${c.size} chars`, clip(txt, 120)); continue; }
     if (med && !c.special && c.size < 0.25 * med) {
       R.add(c.size < 0.12 * med && c.i > 1 ? '✗' : '?', W(c), `very short: ${commas(c.size)} chars (typical ${commas(med)})`, clip(txt, 120));
     } else if (med && !c.special && c.size < 0.5 * med) {
+      // Titled as complete -- a finale, a one-piece side story: its length is its own.
+      if (FINISHED.test(c.title || '')) continue;
       R.add('?', W(c), `short: ${commas(c.size)} chars (typical ${commas(med)})`, `ends: ${clipEnd(c.story[c.story.length - 1])}`);
-    } else if (med && c.size > 2.3 * med) longs.push(c);
+    } else if (med && c.size > 2.3 * med && !(FINISHED.test(c.title || '') && !c.part
+      && !chs.some((x) => x !== c && x.base && x.base === c.base))) longs.push(c);
   }
   if (stubNotices.length) {
     R.add('?', '', `${stubNotices.length} un-numbered page(s) are only a site placeholder ("${stubNotices[0].ph}") — `
@@ -463,6 +543,9 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
     if (c.special) continue;
     for (let k = 0; k < c.story.length; k += 1) {
       const l = c.story[k];
+      /* A sentence that begins with a chapter's number is not a heading:
+       * "26화 이후의 시점입니다!" -- set after chapter 26 -- is the author's word. */
+      if (/(?:다|요|죠|까|니다|습니다|에요|어요|네요|です|ます|した|でした|。)[.!?！？~～…]*\s*$/u.test(l)) continue;
       if ((len(l) <= 70 && HEAD_LINE.some((rx) => rx.test(nfkc(l))))
         || (meta.title && norm(l).startsWith(norm(meta.title)) && findNum(l) !== null)) {
         R.add('✗', W(c), `chapter heading in the middle of the chapter (story line ${k + 1} of ${c.story.length}) — merged chapters?`, clip(l));
@@ -478,7 +561,8 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
   }
   // ── endings and starts
   const badEnd = (s) => {
-    s = s.trimEnd();
+    // ":D", "^^", "ㅎㅎ" close a line as a full stop does.
+    s = s.replace(EMOTICON_END, '').trimEnd();
     if (!s || isSep(s) || /(完|完结|完結|끝|완결|\bend|\bfin|つづく|続く|未完待续|待续)[^\p{L}\p{N}_]*$/iu.test(s)) return false;
     const lastCh = chars(s).pop();
     const ch = TERMINAL.has(lastCh) ? lastCh : (chars(nfkc(lastCh)).pop() || lastCh);
@@ -489,8 +573,10 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
   for (let k = 0; k < chs.length; k += 1) {
     const a = chs[k]; const b = chs[k + 1] || null;
     if (!a.story.length || a.special || pdfpages) continue;
+    // A post, a log, a letter in a series short by design: it ends as its form does, not on a sentence.
+    if (shortSeries.has(a.base) && a.part) continue;
     const last = a.story[a.story.length - 1];
-    const e = badEnd(last) || ',，、'.includes(chars(last.trimEnd()).pop() || '');
+    const e = badEnd(last) || ',，、'.includes(chars(last.replace(EMOTICON_END, '').trimEnd()).pop() || '');
     const s = !!(b && b.story.length && (LOWER_START.test(b.story[0]) || CONT_START.test(b.story[0])));
     if (e && s) {
       R.add('✗', W(a), 'sentence runs over into the next chapter (split in the wrong place)', `ends:   ${clipEnd(last)}`, `next:   ${clip(b.story[0])}`);
@@ -543,8 +629,13 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
         const j0 = pos.get(key3);
         let run = 3;
         while (k + run < L.length && j0 + run < k && L[j0 + run] === L[k + run]) run += 1;
-        R.add(run >= 6 ? '✗' : '?', W(c), `${run} lines repeated inside the chapter (lines ${j0 + 1} and ${k + 1})`
-          + (run >= 6 ? ' — duplicated text' : ' — callback or duplicated text?'), clip(c.body[k]));
+        // A game's messages, in brackets, repeat by design: said, not doubted.
+        const system = c.body.slice(k, k + run).every((l) => SYSTEM_LINE.test(l));
+        if (system && run < 6) R.add('·', W(c), `${run} system messages repeated (lines ${j0 + 1} and ${k + 1}) — by design?`, clip(c.body[k]));
+        else {
+          R.add(run >= 6 ? '✗' : '?', W(c), `${run} lines repeated inside the chapter (lines ${j0 + 1} and ${k + 1})`
+            + (run >= 6 ? ' — duplicated text' : ' — callback or duplicated text?'), clip(c.body[k]));
+        }
         break;
       }
       if (!pos.has(key3)) pos.set(key3, k);
@@ -554,6 +645,8 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
   // ── site leftovers
   const junkHits = new Map();
   for (const c of chs) {
+    // An author's notice, post or afterword speaks of the site, the readers, the platform: its own words.
+    if (NOTICE.test(`${c.title} ${c.heads.join(' ')}`) || c.extra || c.wrapUp || AUTHOR_NOTE.test(`${c.title} ${c.heads.join(' ')}`)) continue;
     for (const l of [...c.heads, ...c.body]) {
       if (JUNK.test(l) && !(len(l) > 160 && !/https?:\/\/|www\./.test(l))) {
         const k = chars(norm(l)).slice(0, 80).join('');
@@ -572,6 +665,35 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
     if (junkHits.has(nl)) continue;
     if (AUTHOR_NOTE.test(l)) R.add('·', '', `author's-note divider in ${n} chapters`, clip(l, 120));
     else R.add('?', '', `same line at the start/end of ${n} chapters (site boilerplate?)`, clip(l, 120));
+  }
+
+  // ── order: what the book opens on, and where it ends
+  /* Notices, posts and afterwords put before the story begins: the book
+   * opens on them -- an afterword, on the end of the series. (A download
+   * that took the site's list as it came put nine there, before the
+   * prologue.) The front matter -- cover, contents, synopsis, characters --
+   * is where it belongs. */
+  const postLike = (c) => !c.divider && (c.notice || c.extra || c.wrapUp || AUTHOR_NOTE.test(`${c.title} ${c.heads.join(' ')}`)
+    || NOTICE.test(`${c.title} ${c.heads.join(' ')}`));
+  const storyLike = (c) => c.size > 0 && !postLike(c) && !c.divider
+    && (PROLOGUE.test(`${c.title} ${c.heads.join(' ')}`) || (!c.special && !c.side && c.size >= 0.3 * med));
+  const start = chs.findIndex(storyLike);
+  if (start > 0) {
+    const early = chs.slice(0, start).filter(postLike);
+    if (early.length) {
+      const spoils = early.some((c) => c.wrapUp);
+      R.add('✗', `#${early[0].i}–#${early[early.length - 1].i}`,
+        `${early.length} author notice${early.length === 1 ? '' : 's'} / post${early.length === 1 ? '' : 's'} before the story begins — the book opens on `
+        + `${spoils ? 'them, an afterword among them (spoilers)' : 'them'}; they belong after it`,
+        early.slice(0, 6).map((c) => `#${c.i} ${clip(c.label, 40)}`).join(' · ') + (early.length > 6 ? ' …' : ''));
+    }
+  }
+  if (start >= 0) {
+    const ends = chs.filter((c, k) => k > start && c.wrapUp && !c.divider);
+    for (const c of ends) {
+      const after = chs.filter((x) => x.i > c.i && storyLike(x)).length;
+      if (after >= 3) R.add('?', W(c), `an afterword with ${after} story chapters after it — out of place?`);
+    }
   }
 
   // ── broken characters, leftover HTML
