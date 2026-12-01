@@ -534,6 +534,20 @@ function show(page, { animate = true, keepAnchor = false } = {}) {
   onChange(state);
 }
 
+/** Scrolling: the place given, at the top of the screen to the pixel; that place kept as it is. False when the foot of what is loaded comes first. */
+function landAt(y, anchor) {
+  const pages = Number.isFinite(state.pageCount) && state.pageCount > 0 ? state.pageCount : 1;
+  const top = Math.max(0, Math.min(y, viewport.scrollHeight - viewport.clientHeight));
+  viewport.scrollTo({ top, behavior: 'auto' });
+  state.page = Math.max(0, Math.min(Math.floor(top / viewportHeight()), pages - 1));
+  // Clamped at the foot of what is loaded, the place is where the screen now begins.
+  const reached = top >= y - 2;
+  state.anchor = reached ? anchor : currentAnchor();
+  save();
+  onChange(state);
+  return reached;
+}
+
 const reducedMotion = () =>
   window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
 
@@ -927,18 +941,48 @@ function currentAnchor() {
   state.chapterIndex = index;
 
   const nodes = textNodes(section);
-  if (isScroll()) {
-    const top = viewport.scrollTop;
-    for (const entry of nodes) {
-      const at = scrollTopOfRange(rangeAt(entry));
-      if (at !== null && at >= top - 2) return entry.start;
-    }
-  } else {
+  if (isScroll()) return scrollAnchor(nodes, viewport.scrollTop);
+  else {
     for (const entry of nodes) {
       if (pageOfRange(rangeAt(entry)) >= state.page) return entry.start;
     }
   }
   return 0;
+}
+
+/**
+ * Scrolling: the first character at the top of the screen, or just below it.
+ *
+ * Taken as the first paragraph that began at or below the top, a place had
+ * nowhere to be when none did -- the top of the screen in a chapter's last
+ * paragraph, or in one taller than the screen -- and fell to 0: the start of
+ * the chapter, saved as the place, and the book reopened there. So the
+ * paragraph the top is in is looked into, to the character (halved, not
+ * walked); below the chapter's last line, its last character.
+ */
+function scrollAnchor(nodes, top) {
+  let last = null;
+  for (const entry of nodes) {
+    if (!entry.length) continue;
+    const end = scrollTopOfRange(rangeAt(entry, entry.length - 1));
+    // Whitespace between paragraphs measures as nothing: not a place.
+    if (end === null) continue;
+    last = entry;
+    if (end < top - 2) continue;      // wholly above the top
+    const first = scrollTopOfRange(rangeAt(entry));
+    if (first !== null && first >= top - 2) return entry.start;
+    // The top falls in this one: its first character at or below the top.
+    let low = 0;
+    let high = entry.length - 1;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      const at = scrollTopOfRange(rangeAt(entry, mid));
+      if (at !== null && at >= top - 2) high = mid;
+      else low = mid + 1;
+    }
+    return entry.start + low;
+  }
+  return last ? last.start + last.length - 1 : 0;
 }
 
 /**
@@ -1108,8 +1152,18 @@ export async function loadChapter(index, anchor = 0) {
   estimateTotals();
   // A chapter being opened does begin at its start when nothing can be
   // measured; a re-flow of the chapter already open does not.
-  show(pageAtAnchor(anchor) ?? 0, { animate: false });
-  if (isScroll()) extendIfNeeded();
+  /* Scrolling, at the place itself: shown at the screenful it falls in, the
+   * text moved back up to a screen, that taken as the place and saved -- each
+   * time the book was opened, a little further back. */
+  const y = isScroll() && anchor > 0 ? anchorOffset(anchor) : null;
+  const short = y !== null && !landAt(y, anchor);
+  if (y === null) show(pageAtAnchor(anchor) ?? 0, { animate: false });
+  if (short && state.endless) {
+    // Its last screen: the next chapter in below it first, and then the place, to the pixel.
+    await extendIfNeeded();
+    const again = anchorOffset(anchor, chapter.index);
+    if (again !== null) landAt(again, anchor);
+  } else if (isScroll()) extendIfNeeded();
 }
 
 function imagesSettled() {

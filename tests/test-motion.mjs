@@ -968,4 +968,20 @@ t('scrolling, a swipe to read down the right edge or up from the progress bar is
   assert.match(reader, /export function scrollTextBy\(dy\) \{\s*if \(!isScroll\(\) \|\| !measurable\(\) \|\| !Number\.isFinite\(dy\)\) return;\s*viewport\.scrollTop \+= dy;/);
 });
 
+t('scrolling, the place is the first character at the top of the screen, and the book reopens at it to the pixel', () => {
+  /* Measured in Chromium, scrolling: left with the top of the screen in a
+   * chapter's last paragraph, the place saved was 0 and the book reopened at
+   * the chapter's heading; reopened anywhere, it came back up to a screen
+   * earlier each time (shown at the screenful, that saved as the place).
+   * Now: the same line, every time, endless or not. */
+  const src = read('app/src/main/assets/www/js/reader.js');
+  assert.match(src, /if \(isScroll\(\)\) return scrollAnchor\(nodes, viewport\.scrollTop\);/);
+  // Into the paragraph the top is in, halved to the character; below the last line, its last character -- never 0 for want of one.
+  assert.match(src, /function scrollAnchor\(nodes, top\) \{[\s\S]*?if \(end < top - 2\) continue;[\s\S]*?while \(low < high\) \{[\s\S]*?return last \? last\.start \+ last\.length - 1 : 0;\s*\}/);
+  // Opened at the place itself, not the screenful it falls in; on a last screen, the next chapter in first.
+  assert.match(src, /const y = isScroll\(\) && anchor > 0 \? anchorOffset\(anchor\) : null;\s*const short = y !== null && !landAt\(y, anchor\);/);
+  assert.match(src, /if \(short && state\.endless\) \{[\s\S]{0,200}await extendIfNeeded\(\);\s*const again = anchorOffset\(anchor, chapter\.index\);\s*if \(again !== null\) landAt\(again, anchor\);/);
+  assert.match(src, /const reached = top >= y - 2;\s*state\.anchor = reached \? anchor : currentAnchor\(\);/);
+});
+
 console.log(`\n${pass} assertions passed`);
