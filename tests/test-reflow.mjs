@@ -917,4 +917,56 @@ await (async () => {
   });
 })();
 
+await (async () => {
+  /* Opened to look at a problem (a finding of Check for problems): looked
+   * through, the book's status, place, progress and the stats are as they
+   * were. Measured in Chromium before: an unread book Reading, a finished
+   * one Reading at 8%, its saved place the problem's chapter. */
+  const store = await import(new URL('../app/src/main/assets/www/js/store.js', import.meta.url).href);
+  const reader = await import(`${new URL('../app/src/main/assets/www/js/reader.js', import.meta.url).href}?looking`);
+  const old = Date.now() - 20 * 86400000;
+  const id = await store.add('books', { title: 'Looked at', fingerprint: 'looked', addedAt: 1, percent: 1, finishedAt: old, lastReadAt: old, lastOpenedAt: old });
+  for (let c = 0; c < 4; c += 1) await store.put('chapters', { bookId: id, index: c, title: `C${c}`, html: '<p>words</p>'.repeat(40), words: 40 });
+  await store.put('positions', { bookId: id, chapterIndex: 3, anchor: 5, page: 2, updatedAt: old });
+  const events = (await store.all('events')).length;
+
+  await t('opened to look at a problem: its status, place, progress and the stats left as they were', async () => {
+    reader.init({ onChange() {} });
+    await reader.open(id, { chapter: 1, look: true });
+    assert.equal(reader.state.looking, true);
+    assert.equal(reader.state.chapterIndex, 1);
+    // Looked through: turned, gone to another chapter, held, put down.
+    reader.turn(1); reader.turn(1);
+    await reader.goTo({ chapter: 2 });
+    reader.holdPosition();
+    await reader.endSession();
+    await store.flushPosition();
+    const book = await store.get('books', id);
+    assert.equal(book.lastReadAt, old, 'marked as read');
+    assert.equal(book.lastOpenedAt, old);
+    assert.equal(book.percent, 1, 'its progress moved');
+    assert.equal(book.finishedAt, old);
+    const place = await store.get('positions', id);
+    assert.deepEqual([place.chapterIndex, place.anchor, place.page], [3, 5, 2], 'its place moved');
+    assert.equal((await store.all('events')).length, events, 'a session logged');
+  });
+
+  await t('opened as a book is, afterwards: from its own place, and read as ever', async () => {
+    await reader.open(id);
+    assert.equal(reader.state.looking, false);
+    assert.equal(reader.state.chapterIndex, 3, 'not at its own place');
+  });
+
+  await t('the way in: a finding of the check opens the book to look, and says so; one put back after a removal still looks', async () => {
+    const { readFileSync } = await import('node:fs');
+    const app = readFileSync(new URL('../app/src/main/assets/www/js/app.js', import.meta.url), 'utf8');
+    assert.match(app, /openBook\(book, \{ chapter: chapter\.index, look: true \}\);\s*toast\('Opened to look/);
+    assert.match(app, /if \(!opts\?\.look\) await store\.update\('books', book\.id, \(current\) => \(\{ \.\.\.current, lastOpenedAt: Date\.now\(\) \}\)\);/);
+    assert.match(app, /await reader\.open\(book\.id, \{ look: reader\.state\.looking \}\);/);
+    const src = readFileSync(new URL('../app/src/main/assets/www/js/reader.js', import.meta.url), 'utf8');
+    assert.match(src, /function save\(\) \{\s*\/\/[^\n]*\n\s*if \(!state\.book \|\| state\.looking\) return;/);
+    assert.match(src, /if \(state\.looking\) session = null;\s*else startSession\(\);/);
+  });
+})();
+
 console.log(`\n${pass} assertions passed`);

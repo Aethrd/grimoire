@@ -396,7 +396,8 @@ await t('a book checked for what goes wrong in a download: gaps, typos, duplicat
   // And on the shelf, books selected by holding one: Check, in the actions under them.
   assert.match(app, /check: \(\) => oneSelected\(\{ text: 'Choose one book to check'[^\n]*\n\s+clearSelection\(\);\n\s+checkBook\(book\);/);
   assert.match(read('app/src/main/assets/www/index.html'), /<button data-act="check">/);
-  assert.match(app, /row\.onclick = \(\) => \{ sheet\.hidden = true; openBook\(book, \{ chapter: chapter\.index \}\); \};/);
+  // Opened to look at it: the book's place, progress and status left as they were.
+  assert.match(app, /row\.onclick = \(\) => \{\s*sheet\.hidden = true;\s*openBook\(book, \{ chapter: chapter\.index, look: true \}\);/);
   assert.match(app, /check\.boundariesText\(res\)/);
   const html = read('app/src/main/assets/www/index.html');
   assert.match(html, /id="check-sheet"/);

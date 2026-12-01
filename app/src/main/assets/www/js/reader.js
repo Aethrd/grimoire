@@ -25,6 +25,7 @@ const el = (id) => document.getElementById(id);
 
 export const state = {
   book: null,
+  looking: false,    // opened to look at a problem (open's look): nothing of the reading recorded
   chapters: [],
   chapterIndex: 0,
   page: 0,
@@ -1018,6 +1019,12 @@ export async function open(bookId, opts = {}) {
   paintEdges();
   // Opened afresh, the settings are read as they are: nothing chosen is still to take up.
   chosen = null;
+  /* Opened to look at a problem in it -- a finding of Check for problems --
+   * not to read it: its place, its progress, its status and the stats left as
+   * they were. Looked through, a finding made an unread book Reading, a
+   * finished one Reading at 8%, its saved place the problem's chapter. Opened
+   * as a book is, it is read again. */
+  state.looking = !!opts.look;
   state.chapters = await store.byIndex('chapters', 'bookId', bookId);
   state.chapters.sort((a, b) => a.index - b.index);
 
@@ -1059,7 +1066,9 @@ export async function open(bookId, opts = {}) {
     if (Number.isFinite(page) && page > 0) show(page, { animate: false });
   }
 
-  startSession();
+  // Looking, no session: no pages counted, no reading noted, nothing logged (countPage, noteReading, flushSession).
+  if (state.looking) session = null;
+  else startSession();
   loadChapterNames();     // not awaited: the book opens now, names follow
   return book;
 }
@@ -2602,7 +2611,8 @@ function legacyCopy(text) {
 const lastSaved = { bookId: null, pageInBook: null, totalPages: null, percent: null };
 
 function save() {
-  if (!state.book) return;
+  // Looking at a problem: the place saved stays the reader's own.
+  if (!state.book || state.looking) return;
   if (lastSaved.bookId !== state.book.id) Object.assign(lastSaved, { bookId: state.book.id, pageInBook: null, totalPages: null, percent: null });
   const real = (value) => Number.isFinite(value) && value >= 0;
   /* Measured only when there is something to measure. Hidden -- left for the

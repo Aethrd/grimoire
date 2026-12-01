@@ -614,7 +614,8 @@ async function readIn(book, opts) {
      * saved since -- a cover just replaced came back as the old one, and the
      * new one's place in the book was forgotten, so it could not be removed. */
     // In one transaction, that field alone; a book no longer there not written back.
-    await store.update('books', book.id, (current) => ({ ...current, lastOpenedAt: Date.now() }));
+    // Opened only to look at a problem: not even that it was opened.
+    if (!opts?.look) await store.update('books', book.id, (current) => ({ ...current, lastOpenedAt: Date.now() }));
     await reader.open(book.id, opts);
     paintReader();
     if ((await store.settings()).keepScreenOn) window.GrimoireNative?.keepScreenOn?.(true);
@@ -1996,7 +1997,12 @@ function showCheck(book, res) {
         if (chapter) {
           row.classList.add('goes');
           row.title = 'Open the book at this chapter';
-          row.onclick = () => { sheet.hidden = true; openBook(book, { chapter: chapter.index }); };
+          // To look at it: the book's place, progress and status left as they were (reader.open's look).
+          row.onclick = () => {
+            sheet.hidden = true;
+            openBook(book, { chapter: chapter.index, look: true });
+            toast('Opened to look — your place and reading are left as they were', 3500);
+          };
         } else row.tabIndex = -1;
         list.appendChild(row);
       }
@@ -4457,7 +4463,8 @@ async function reloadReader() {
   readerStale = null;
   readerLanding = null;
   try {
-    await reader.open(book.id);
+    // Opened to look, it is still only being looked at.
+    await reader.open(book.id, { look: reader.state.looking });
     paintReader();
     if (!stale.land) return;
     const was = await store.get('images', [book.id, stale.land]);
