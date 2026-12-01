@@ -8553,9 +8553,22 @@ async function queueWeb() {
   back();
 }
 
-/** Start queue (and Resume): paused books go back in line, and the queue runs. */
+/**
+ * Start queue (and Resume): paused books go back in line, and the queue runs.
+ *
+ * And the books still stopping -- Pause all stops them after the page under
+ * way, so the button offers Resume before they have -- go back in line too,
+ * where they were, as the books already paused do. Left to stop, they were
+ * settled as paused, and the queue, going again, gave their places to the
+ * books behind them: the books that were downloading were the ones left
+ * waiting. The same whether Resume comes before they have stopped or after.
+ * A book being stopped and taken out of the queue is still taken out.
+ */
 function startQueue() {
   for (const job of webQueue) if (job.status === 'paused') job.status = 'queued';
+  for (const [, under] of queueJobs) {
+    if (under.pausing && !under.cancelled && !under.siteStop) under.yielding = true;
+  }
   queueState.running = true;
   try { window.GrimoireNative?.keepScreenOn?.(true); } catch { /* not in a browser */ }
   saveQueue();
@@ -8634,6 +8647,7 @@ export function resumeJob(job) {
 function pauseQueue() {
   queueState.running = false;
   clearTimeout(queueState.timer);
+  // Resume before they have stopped puts them back in line (startQueue).
   for (const [, under] of queueJobs) under.pausing = true;
   // Stopped at once, not after the page under way -- unless Build is downloading too.
   if (queueJobs.size && !buildRun) web.stopAll();
