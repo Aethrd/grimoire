@@ -346,6 +346,48 @@ await (async () => {
     assert.equal(reader.state.chapterIndex, 1);
     assert.equal(reader.state.page, 5, `it reopened on page ${reader.state.page}`);
   });
+
+  await t('a book of pictures with a heading in the chapter reopens where it was left', async () => {
+    /* The page was looked at only for a chapter with no text at all: a
+     * heading -- "Episode 2" -- and the book reopened at the chapter's first
+     * picture, which was then saved as the place. */
+    const chapters = await store.byIndex('chapters', 'bookId', book.id);
+    const second = chapters.find((c) => c.index === 1);
+    await store.put('chapters', { ...second, html: `<h2>Episode 2</h2>${second.html}` });
+    await store.put('positions', { bookId: book.id, chapterIndex: 1, anchor: 0, page: 5, updatedAt: Date.now() });
+
+    await reader.open(book.id);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(reader.state.chapterIndex, 1);
+    assert.equal(reader.state.page, 5, `it reopened on page ${reader.state.page}`);
+  });
+
+  await t('a picture kept that cannot be measured falls back to the page, and saving goes on after', async () => {
+    await store.put('positions', {
+      bookId: book.id, chapterIndex: 1, anchor: 0, page: 4, updatedAt: Date.now(),
+      picture: { picture: 3, within: 0.5 },
+    });
+    await reader.open(book.id);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(reader.state.page, 4, `it reopened on page ${reader.state.page}`);
+
+    // The hold kept while the picture is gone back to is let go: the next page is saved.
+    reader.state.pageCount = 8;
+    reader.goToPage(6);
+    await reader.pauseSession();
+    const saved = await store.get('positions', book.id);
+    assert.equal(saved.page, 6, `it saved page ${saved.page}`);
+  });
+
+  await t('a picture kept that is no number is no place', async () => {
+    await store.put('positions', {
+      bookId: book.id, chapterIndex: 1, anchor: 0, page: 2, updatedAt: Date.now(),
+      picture: { picture: 'x', within: null },
+    });
+    await reader.open(book.id);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(reader.state.page, 2);
+  });
 })();
 
 await (async () => {
@@ -964,9 +1006,27 @@ await (async () => {
     assert.match(app, /if \(!opts\?\.look\) await store\.update\('books', book\.id, \(current\) => \(\{ \.\.\.current, lastOpenedAt: Date\.now\(\) \}\)\);/);
     assert.match(app, /await reader\.open\(book\.id, \{ look: reader\.state\.looking \}\);/);
     const src = readFileSync(new URL('../app/src/main/assets/www/js/reader.js', import.meta.url), 'utf8');
-    assert.match(src, /function save\(\) \{\s*\/\/[^\n]*\n\s*if \(!state\.book \|\| state\.looking\) return;/);
+    assert.match(src, /function save\(\) \{\s*\/\/[^\n]*\n\s*if \(!state\.book \|\| state\.looking \|\| holdingPlace\) return;/);
     assert.match(src, /if \(state\.looking\) session = null;\s*else startSession\(\);/);
   });
 })();
+
+await t('a picture book keeps its picture as its place, and the place kept in scroll is not lost to a chapter gone to', async () => {
+  /* Measured in Chromium (no layout here): a picture book's chapter with a
+   * heading reopened at its first picture; scrolled, reopened at the top; and
+   * gone to in endless scroll, half the time at the start of the chapter
+   * before, put in above while its pictures arrived. */
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../app/src/main/assets/www/js/reader.js', import.meta.url), 'utf8');
+  // Kept: the picture the screen begins at, with the chapter it is in.
+  assert.match(src, /if \(state\.pictureBook\) \{\s*const at = pictureAt\(\);\s*if \(at\) lastSaved\.picture = \{ \.\.\.at, chapterIndex: state\.chapterIndex \};/);
+  assert.match(src, /lastSaved\.picture\.chapterIndex === state\.chapterIndex\) \{\s*row\.picture = \{ picture: lastSaved\.picture\.picture, within: lastSaved\.picture\.within \};/);
+  // Nothing saved until it is gone back to -- and let go however opening ends.
+  assert.match(src, /holdingPlace = !!kept;\s*try \{\s*await loadChapter\(chapterIndex, anchor\);[\s\S]{0,120}\} finally \{\s*holdingPlace = false;\s*\}/);
+  assert.match(src, /const found = !!kept && goToPicture\(kept\);\s*\/\/[^\n]*\n\s*if \(!found && \(!chapterHasText\(\) \|\| state\.pictureBook\)\)/);
+  // A chapter's start gone to is held from there; a scroll's hold puts back what grew first.
+  assert.match(src, /if \(Math\.abs\(off\) > 1\) \{ viewport\.scrollTop \+= off; holdPlace\(\); \}/);
+  assert.match(src, /requestAnimationFrame\(\(\) => \{ holdFrame = 0; keepPlace\(\); \}\)/);
+});
 
 console.log(`\n${pass} assertions passed`);

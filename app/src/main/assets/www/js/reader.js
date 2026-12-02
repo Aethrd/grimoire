@@ -161,8 +161,15 @@ function holdPlace() {
   held = block ? { block, top: block.getBoundingClientRect().top, at: viewport.scrollTop } : null;
 }
 
+/* Taken again after a scroll -- but anything grown since the last hold put
+ * back first (keepPlace), not taken as the place: this runs before the frame's
+ * own check of sizes (the observer), and pictures arriving above in that same
+ * frame were held from where they had pushed the view. A picture book's
+ * chapter gone to in endless scroll, the one before put in above: it opened at
+ * that one's start. A scroll of the reader's own moves the view from where it
+ * was held, and is then only taken, as before. */
 function holdSoon() {
-  if (!holdFrame) holdFrame = requestAnimationFrame(holdPlace);
+  if (!holdFrame) holdFrame = requestAnimationFrame(() => { holdFrame = 0; keepPlace(); });
 }
 
 /** The block held put back where it was, if what is above it changed size. */
@@ -849,7 +856,12 @@ function atStartOf(index) {
   const section = sectionFor(index);
   if (!section || !isScroll() || !measurable()) return false;
   const off = section.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
-  if (Math.abs(off) > 1) viewport.scrollTop += off;
+  /* Sent there: what is held is taken again from there (holdPlace). Not
+   * taken, the chapter before -- put in above as this one was gone to, its
+   * pictures still arriving -- found the view moved from where it was held,
+   * took that for the reader scrolling, and kept no place for them: a
+   * picture book's chapter gone to opened at the start of the one before. */
+  if (Math.abs(off) > 1) { viewport.scrollTop += off; holdPlace(); }
   state.chapterIndex = index;
   return true;
 }
@@ -1095,7 +1107,20 @@ export async function open(bookId, opts = {}) {
   const anchor = opts.anchor ?? (opts.chapter != null ? 0 : saved?.anchor ?? 0);
 
   await reloadMarks();
-  await loadChapter(chapterIndex, anchor);
+  /* A picture kept: nothing saved until it is gone back to. The chapter is
+   * shown at its start first, and that start, saved -- the app put away while
+   * the pictures came in -- was the place the next time. Let go however this
+   * ends (finally): a hold left on would save nothing more at all. */
+  const kept = opts.chapter == null && saved?.chapterIndex === chapterIndex && state.pictureBook
+    && saved.picture && Number.isInteger(saved.picture.picture) && saved.picture.picture >= 0
+    ? saved.picture : null;
+  holdingPlace = !!kept;
+  try {
+    await loadChapter(chapterIndex, anchor);
+    if (kept && saved.chapterIndex === state.chapterIndex) await pictureReady(kept);
+  } finally {
+    holdingPlace = false;
+  }
 
   /* A chapter of pictures has no text to anchor to.
    *
@@ -1105,9 +1130,19 @@ export async function open(bookId, opts = {}) {
    * through it you were. The page number is saved alongside and is the only
    * thing that carries here.
    */
-  if (opts.chapter == null && saved && !chapterHasText()) {
-    const page = Number(saved.page);
-    if (Number.isFinite(page) && page > 0) show(page, { animate: false });
+  /* And a picture book's place is its picture: which one the screen begins
+   * at, and how far down it (pictureAt, kept by save). Measured in Chromium:
+   * a chapter with a heading -- "Episode 2" -- had text, so the page was not
+   * looked at and the book reopened at the chapter's first picture, that then
+   * saved as the place; scrolling, reopened from the shelf, at the top. Where
+   * no picture was kept (a place saved before), the page, heading or not. */
+  if (opts.chapter == null && saved && saved.chapterIndex === state.chapterIndex) {
+    const found = !!kept && goToPicture(kept);
+    // Nothing to measure it by, or none kept: the page.
+    if (!found && (!chapterHasText() || state.pictureBook)) {
+      const page = Number(saved.page);
+      if (Number.isFinite(page) && page > 0) show(page, { animate: false });
+    }
   }
 
   // Looking, no session: no pages counted, no reading noted, nothing logged (countPage, noteReading, flushSession).
@@ -1422,6 +1457,78 @@ function onScrolled() {
  * reads rather than being wrong in a fixed way.
  */
 /** Whether the chapter on screen is words or pictures. */
+/**
+ * A picture book's place: the picture the screen begins at in the open
+ * chapter -- its place among the chapter's pictures -- and, scrolling, how far
+ * down it the screen begins (0 to 1). Paged, the first picture on the page,
+ * measured from the flow as pages are (pageOfRange), so a turn under way
+ * does not shift it. Null when there is nothing to measure.
+ */
+function pictureAt() {
+  const section = sectionFor(state.chapterIndex);
+  if (!section || !measurable()) return null;
+  const pictures = [...section.querySelectorAll('img[data-img]')];
+  if (!pictures.length) return null;
+  if (isScroll()) {
+    const top = viewport.getBoundingClientRect().top;
+    for (let i = 0; i < pictures.length; i += 1) {
+      const box = pictures[i].getBoundingClientRect();
+      if (box.height <= 0) continue;
+      if (box.bottom > top + 1) return { picture: i, within: Math.max(0, Math.min(1, (top - box.top) / box.height)) };
+    }
+    return { picture: pictures.length - 1, within: 1 };
+  }
+  for (let i = 0; i < pictures.length; i += 1) {
+    const range = document.createRange();
+    range.selectNode(pictures[i]);
+    if (pageOfRange(range) === state.page) return { picture: i, within: 0 };
+  }
+  return null;
+}
+
+function keptPicture(kept) {
+  const section = sectionFor(state.chapterIndex);
+  const pictures = section ? [...section.querySelectorAll('img[data-img]')] : [];
+  return pictures.length ? pictures[Math.min(kept.picture, pictures.length - 1)] : null;
+}
+
+/** The kept picture drawn, so it has a size to go down: a picture not yet drawn has none. Bounded, as imagesSettled is. */
+function pictureReady(kept) {
+  const img = keptPicture(kept);
+  if (!img || img.complete) return Promise.resolve();
+  return new Promise((done) => {
+    img.addEventListener('load', done, { once: true });
+    img.addEventListener('error', done, { once: true });
+    setTimeout(done, 3000);
+  });
+}
+
+/** Back at a picture book's place: the picture kept, the screen beginning as far down it as it did. */
+function goToPicture(kept) {
+  const img = keptPicture(kept);
+  if (!img || !measurable()) return false;
+  const pictures = [...sectionFor(state.chapterIndex).querySelectorAll('img[data-img]')];
+  if (isScroll()) {
+    const box = img.getBoundingClientRect();
+    const within = Number.isFinite(kept.within) ? Math.max(0, Math.min(1, kept.within)) : 0;
+    const y = viewport.scrollTop + (box.top - viewport.getBoundingClientRect().top) + within * box.height;
+    viewport.scrollTop = Math.max(0, Math.min(y, viewport.scrollHeight - viewport.clientHeight));
+    holdPlace();   // sent here: held from here (atStartOf)
+    state.page = Math.max(0, Math.floor(viewport.scrollTop / viewportHeight()));
+    state.anchor = currentAnchor();
+    lastSaved.picture = { picture: Math.min(kept.picture, pictures.length - 1), within, chapterIndex: state.chapterIndex };
+    save();
+    onChange(state);
+  } else {
+    const range = document.createRange();
+    range.selectNode(img);
+    const page = pageOfRange(range);
+    if (!Number.isFinite(page) || page < 0) return false;
+    show(page, { animate: false });
+  }
+  return true;
+}
+
 function chapterHasText() {
   const section = sectionFor(state.chapterIndex);
   if (!section) return true;
@@ -2662,12 +2769,14 @@ function legacyCopy(text) {
 /* The last totals saved that were real numbers, for the book open: a place
  * saved while nothing could be measured keeps its chapter and its place in
  * it, which are known, and these, which are not -- never NaN (screensInChapter). */
-const lastSaved = { bookId: null, pageInBook: null, totalPages: null, percent: null };
+const lastSaved = { bookId: null, pageInBook: null, totalPages: null, percent: null, picture: null };
+/** A picture book's kept place not yet gone back to (open): its start is no place to save. */
+let holdingPlace = false;
 
 function save() {
   // Looking at a problem: the place saved stays the reader's own.
-  if (!state.book || state.looking) return;
-  if (lastSaved.bookId !== state.book.id) Object.assign(lastSaved, { bookId: state.book.id, pageInBook: null, totalPages: null, percent: null });
+  if (!state.book || state.looking || holdingPlace) return;
+  if (lastSaved.bookId !== state.book.id) Object.assign(lastSaved, { bookId: state.book.id, pageInBook: null, totalPages: null, percent: null, picture: null });
   const real = (value) => Number.isFinite(value) && value >= 0;
   /* Measured only when there is something to measure. Hidden -- left for the
    * shelf, the app put away -- a turn of the phone still lays the reader out
@@ -2681,6 +2790,11 @@ function save() {
       Object.assign(lastSaved, { pageInBook: page, totalPages: state.totalPages });
     }
     if (real(fraction)) lastSaved.percent = fraction;
+    // A picture book: the picture the screen begins at, kept as the place.
+    if (state.pictureBook) {
+      const at = pictureAt();
+      if (at) lastSaved.picture = { ...at, chapterIndex: state.chapterIndex };
+    }
   }
   const row = {
     bookId: state.book.id,
@@ -2691,6 +2805,10 @@ function save() {
   };
   if (lastSaved.totalPages != null) Object.assign(row, { pageInBook: lastSaved.pageInBook, totalPages: lastSaved.totalPages });
   if (lastSaved.percent != null) row.percent = lastSaved.percent;
+  // Only the picture of the chapter it is in: one kept from another is no place here.
+  if (state.pictureBook && lastSaved.picture && lastSaved.picture.chapterIndex === state.chapterIndex) {
+    row.picture = { picture: lastSaved.picture.picture, within: lastSaved.picture.within };
+  }
   store.queuePosition(row);
 }
 
