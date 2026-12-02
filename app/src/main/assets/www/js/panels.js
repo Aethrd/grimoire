@@ -1867,13 +1867,25 @@ export async function openStats({ onOpen = null } = {}) {
   const grid = document.createElement('div');
   grid.className = 'totals';
   const hours = log.reduce((n, e) => n + e.activeMs, 0) / 3600000;
-  const words = log.reduce((n, e) => n + e.words, 0);
+  const words = log.reduce((n, e) => n + (e.words || 0), 0);
+  /* The words in the books, beside the words read. "Words" next to "Books
+   * -- in the library" was read as every book's words added up, and judged
+   * wrong for being only what had been read. Each work once: of a bundle of
+   * editions, the longest. */
+  const byId = new Map(visible.map((b) => [b.id, b]));
+  const longest = new Map();
+  for (const book of visible) {
+    const work = workOf(book, byId);
+    longest.set(work, Math.max(longest.get(work) || 0, Number(book.words) || 0));
+  }
+  const libraryWords = [...longest.values()].reduce((n, w) => n + w, 0);
   const languages = new Set(visible.map((b) => b.lang).filter(Boolean)).size;
   for (const [value, label, sub] of [
     [shelfCount, 'Books', 'in the library, editions counted once'],
+    [libraryWords.toLocaleString(), 'Words in them', 'every book on the shelf, editions counted once'],
     [finishedCount, 'Finished', 'read to the end'],
     [log.reduce((n, e) => n + e.pages, 0), 'Pages', 'at your current type size'],
-    [words.toLocaleString(), 'Words', 'CJK normalised by script'],
+    [words.toLocaleString(), 'Words read', 'in every reading session, CJK normalised by script'],
     [hours.toFixed(1), 'Hours', 'foreground only, idle stripped'],
     [languages || '—', 'Languages', 'declared by the files'],
   ]) {

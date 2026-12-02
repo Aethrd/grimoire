@@ -81,6 +81,23 @@ await t('each day shaded against four hours of reading (or 62,400 words), not ag
   assert.equal(cell(9).dataset.l, '0');
 });
 
+await t('the totals: the words in the books, each work once, apart from the words read', async () => {
+  /* "Words", beside "Books -- in the library", was read as every book's
+   * words added up; it was only those read. Both now, each said for what it is. */
+  const raw = await store.add('books', { title: 'Raw', fingerprint: 'w:raw', addedAt: 1, words: 300000 });
+  await store.put('books', { ...(await store.get('books', raw)), bundleId: raw });
+  await store.add('books', { title: 'Translated', fingerprint: 'w:tr', addedAt: 1, words: 420000, bundleId: raw });
+  await store.put('books', { ...(await store.get('books', book)), words: 150000 });
+  await store.add('books', { title: 'Binned', fingerprint: 'w:bin', addedAt: 1, words: 999999, binnedAt: 5 });
+  await minute();
+  const cells = [...body.querySelectorAll('.totals > div')].map((d) => d.textContent.replace(/\s+/g, ' ').trim());
+  // A bundle of editions once, at its longest; the Bin's not at all.
+  assert.ok(cells.includes('570,000Words in them — every book on the shelf, editions counted once'), cells.join(' | '));
+  const read = cells.find((c) => /Words read/.test(c));
+  assert.match(read, /^[\d,]+Words read — in every reading session/);
+  assert.ok(!cells.some((c) => /^[\d,]+Words — /.test(c)), 'a bare "Words" is still there to be misread');
+});
+
 await t('not under a day’s card left open: it waits for the card to close', async () => {
   body.querySelector('.heat i.today').click();
   assert.ok(!body.querySelector('.heat-tip').hidden);
