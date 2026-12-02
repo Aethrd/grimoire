@@ -962,7 +962,8 @@ t('scrolling, a swipe to read down the right edge or up from the progress bar is
   assert.match(app, /railFrom\.fraction \+ \(clientY - railFrom\.y\) \/ Math\.max\(1, box\.height \* \(1 - Math\.min\(0\.94, reader\.viewportRatio\(\)\)\)\)/);
   // Paged, the rail goes to the finger still: a page marker within the chapter.
   assert.match(app, /handle: scrolling, fraction: scrolling \? reader\.scrollFraction\(\) : 0, swiping: false,/);
-  assert.match(app, /if \(dy >= 16 && dy > dx \* 1\.5\) \{ barFrom = null; finish\(false\); return; \}/);
+  // Nor an arc: a left thumb's flick goes up and to the right. Dragged only by a finger clearly along it (measured: an arc took chapter 1 to 17).
+  assert.match(app, /const reading = barFrom\.along \? dy > 60 && dy > dx : dy >= 12 && dy \* 2 > dx;\s*if \(reading\) \{ barFrom = null; finish\(false\); return; \}\s*if \(!barFrom\.along && dx >= 14 && dx >= dy \* 2\) barFrom\.along = true;/);
   assert.match(app, /hit\.addEventListener\('touchend', \(\) => \{ barFrom = null; if \(at !== null\) finish\(true\); \}\);/);
   const reader = read('app/src/main/assets/www/js/reader.js');
   assert.match(reader, /export function scrollTextBy\(dy\) \{\s*if \(!isScroll\(\) \|\| !measurable\(\) \|\| !Number\.isFinite\(dy\)\) return;\s*viewport\.scrollTop \+= dy;/);

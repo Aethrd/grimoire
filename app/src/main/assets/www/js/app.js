@@ -10798,18 +10798,27 @@ function wireProgressBar() {
   /* A finger that goes up or down the screen from the bar, not along it, was
    * scrolling the text: the bar sits where a thumb reads by, and the place
    * under where it started was gone to on the lift -- chapters on. Let go of,
-   * not gone to. A tap, and a drag along, are as they were. */
+   * not gone to. A tap, and a drag along, are as they were.
+   *
+   * And a thumb does not flick straight: a left thumb's arcs up and to the
+   * right. Taken as a drag along the bar once it had gone 10px sideways, it
+   * went on the lift to where it ended -- measured in Chromium, chapter 1 to
+   * chapter 17. So the bar is only dragged by a finger that goes clearly
+   * along it (twice as far sideways as up or down), and one that heads well
+   * off it -- up or down further than along -- is let go of even then. */
   let barFrom = null;
   hit.addEventListener('touchmove', (e) => {
     if (at === null) return;
     e.preventDefault();
     const touch = e.touches[0];
-    if (barFrom && !barFrom.along) {
+    if (barFrom) {
       const dx = Math.abs(touch.clientX - barFrom.x);
       const dy = Math.abs(touch.clientY - barFrom.y);
-      if (dy >= 16 && dy > dx * 1.5) { barFrom = null; finish(false); return; }
-      if (dx >= 10) barFrom.along = true;
+      const reading = barFrom.along ? dy > 60 && dy > dx : dy >= 12 && dy * 2 > dx;
+      if (reading) { barFrom = null; finish(false); return; }
+      if (!barFrom.along && dx >= 14 && dx >= dy * 2) barFrom.along = true;
     }
+    // Not yet clearly along it: the bar shows where the finger is, but goes nowhere unless it is.
     at = fractionAt(touch.clientX);
     preview(at);
   }, { passive: false });
