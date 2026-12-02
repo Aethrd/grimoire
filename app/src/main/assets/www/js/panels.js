@@ -8,7 +8,7 @@ import * as store from './store.js';
 import * as theme from './theme.js';
 import * as reader from './reader.js';
 import {
-  setVaultUnlocked, vaultUnlocked, countWorks, workOf, onShelf, hiddenBy, hiddenFolderList,
+  setVaultUnlocked, vaultUnlocked, countWorks, workOf, languageOfBook, onShelf, hiddenBy, hiddenFolderList,
   collapseBundles, displayTitle, naturalOrder, findDoubles, removeDoubles,
 } from './library.js';
 import { toast, setNoticeTopicsOff, textBorderField } from './screens.js';
@@ -1879,7 +1879,14 @@ export async function openStats({ onOpen = null } = {}) {
     longest.set(work, Math.max(longest.get(work) || 0, Number(book.words) || 0));
   }
   const libraryWords = [...longest.values()].reduce((n, w) => n + w, 0);
-  const languages = new Set(visible.map((b) => b.lang).filter(Boolean)).size;
+  // Each language once, however its files say it ("ko", "kr", "Korean" are one).
+  const spoken = [...new Set(visible.map(languageOfBook).filter(Boolean))];
+  const languages = spoken.length;
+  let named = spoken;
+  try {
+    const names = new Intl.DisplayNames([navigator.language || 'en'], { type: 'language' });
+    named = spoken.map((code) => { try { return names.of(code) || code; } catch { return code; } });
+  } catch { /* the codes, then */ }
   for (const [value, label, sub] of [
     [shelfCount, 'Books', 'in the library, editions counted once'],
     [libraryWords.toLocaleString(), 'Words in them', 'every book on the shelf, editions counted once'],
@@ -1887,7 +1894,7 @@ export async function openStats({ onOpen = null } = {}) {
     [log.reduce((n, e) => n + e.pages, 0), 'Pages', 'at your current type size'],
     [words.toLocaleString(), 'Words read', 'in every reading session, CJK normalised by script'],
     [hours.toFixed(1), 'Hours', 'foreground only, idle stripped'],
-    [languages || '—', 'Languages', 'declared by the files'],
+    [languages || '—', 'Languages', named.length ? named.sort().join(', ') : 'none told by the files'],
   ]) {
     const cell = document.createElement('div');
     cell.innerHTML = `<b>${value}</b><small>${label} — ${sub}</small>`;

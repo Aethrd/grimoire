@@ -98,6 +98,30 @@ await t('the totals: the words in the books, each work once, apart from the word
   assert.ok(!cells.some((c) => /^[\d,]+Words — /.test(c)), 'a bare "Words" is still there to be misread');
 });
 
+await t('languages: each counted once however its files say it -- "ko", "kr", "Korean" are one -- and named', async () => {
+  const library = await import(www('library.js'));
+  for (const [given, code] of [['ko', 'ko'], ['kr', 'ko'], ['ko-KR', 'ko'], ['KOR', 'ko'], ['Korean', 'ko'], ['한국어', 'ko'], ['Korean (South Korea)', 'ko'],
+    ['zh', 'zh'], ['cn', 'zh'], ['zh-Hans', 'zh'], ['zh_TW', 'zh'], ['Chinese', 'zh'], ['中文', 'zh'],
+    ['ja', 'ja'], ['jp', 'ja'], ['ja-JP', 'ja'], ['Japanese', 'ja'], ['en', 'en'], ['en-US', 'en'], ['eng', 'en'], ['English', 'en'],
+    ['sv-SE', 'sv'], ['und', null], ['', null], [null, null]]) assert.equal(library.languageCode(given), code, String(given));
+  // The title's writing over a file's word that goes against it; Han in a book that says Japanese stays Japanese.
+  assert.equal(library.languageOfBook({ title: '101번째 용사가 되었다', lang: 'en' }), 'ko');
+  assert.equal(library.languageOfBook({ title: '転生したらスライムだった件', lang: 'zh' }), 'ja');
+  assert.equal(library.languageOfBook({ title: '魔道祖师', lang: 'ja' }), 'ja');
+  assert.equal(library.languageOfBook({ title: 'Omniscient Reader', lang: 'ko' }), 'ko');
+  assert.equal(library.languageOfBook({ title: 'Les Misérables', lang: 'fr' }), 'fr');
+  assert.equal(library.languageOfBook({ title: 'Les Misérables' }), null, 'an accented title alone says no one language');
+  // Four languages written fourteen ways: four.
+  for (const [title, lang] of [['한국 소설', 'kr'], ['한국 소설 둘', 'ko-KR'], ['한국 소설 셋', 'Korean'], ['中国小说', 'cn'], ['中國小說', 'zh_TW'],
+    ['日本の小説', 'jp'], ['日本の小説二', 'ja-JP'], ['An English Novel', 'en-US'], ['Another', 'English']]) {
+    await store.add('books', { title, lang, fingerprint: `lang:${title}`, addedAt: 1, words: 10 });
+  }
+  await minute();
+  const cell = [...body.querySelectorAll('.totals > div')].map((d) => d.textContent.replace(/\s+/g, ' ').trim()).find((c) => /Languages/.test(c));
+  assert.match(cell, /^4Languages — /, cell);
+  for (const name of ['Chinese', 'English', 'Japanese', 'Korean']) assert.match(cell, new RegExp(name), cell);
+});
+
 await t('not under a day’s card left open: it waits for the card to close', async () => {
   body.querySelector('.heat i.today').click();
   assert.ok(!body.querySelector('.heat-tip').hidden);

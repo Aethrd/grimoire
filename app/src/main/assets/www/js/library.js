@@ -11,6 +11,7 @@ import { isRar, rarToZip, zipNameFor } from './rar.js';
 import * as translate from './translate.js';
 import * as mix from './mix.js';
 import { gradientSvg } from './theme.js';
+import { writingOfBook } from './opening.js';
 
 const el = (id) => document.getElementById(id);
 
@@ -143,6 +144,62 @@ export const leadsBundle = (book) => book.bundleId === book.id;
  * each kept in Korean and English said eighty, and finishing one counted
  * twice. These say which book an edition is, by the same rule the shelf uses
  * to draw one tile for the lot -- so every count agrees with what is shown. */
+
+/* ── the language a book is in ──────────────────────────────────────────
+ * Files say it every which way: "ko", "kr", "ko-KR", "kor", "Korean",
+ * "한국어"; "zh", "cn", "zh-Hans", "zh_TW", "Chinese"; "ja", "jp", "ja-JP".
+ * Counted as given, a library of four languages said fourteen. Each folded
+ * to one code; and where a file's word goes against what its title is
+ * written in -- "en" on a Hangul title, as scraped EPUBs have it -- the
+ * writing, as the opening scene reads it (writingOfBook). */
+const LANGUAGE_NAMES = {
+  ko: 'ko kr kor korean 한국어 한국말 한글 조선어 조선말',
+  ja: 'ja jp jpn japanese nihongo 日本語 にほんご',
+  zh: 'zh cn chi zho chinese mandarin cantonese yue cmn tw hk 中文 汉语 漢語 华语 華語 国语 國語 普通话 简体中文 繁體中文 繁体中文',
+  en: 'en eng english',
+  fr: 'fr fre fra french français francais', de: 'de ger deu german deutsch', es: 'es spa spanish español espanol castellano',
+  it: 'it ita italian italiano', pt: 'pt por portuguese português portugues', ru: 'ru rus russian русский',
+  vi: 'vi vie vietnamese tiếng việt tieng viet', th: 'th tha thai ไทย', id: 'id ind indonesian bahasa indonesia',
+  ms: 'ms msa may malay', tr: 'tr tur turkish türkçe', pl: 'pl pol polish polski', nl: 'nl dut nld dutch nederlands',
+  ar: 'ar ara arabic العربية', uk: 'uk ukr ukrainian українська', tl: 'tl fil filipino tagalog',
+};
+const LANGUAGE_AS = new Map(Object.entries(LANGUAGE_NAMES).flatMap(([code, names]) => names.split(' ').map((name) => [name, code])));
+LANGUAGE_AS.set('tiếng việt', 'vi').set('tieng viet', 'vi').set('bahasa indonesia', 'id');
+const WRITING_LANGUAGE = { hangul: 'ko', kana: 'ja', han: 'zh' };
+
+/** A language however it is given, as one code ("ko-KR", "Korean", "kr" → "ko"); null when it says none. */
+export function languageCode(lang) {
+  const said = String(lang ?? '').normalize('NFC').trim().toLowerCase();
+  if (!said || ['und', 'mul', 'zxx', 'unknown', 'none', 'n/a'].includes(said)) return null;
+  if (LANGUAGE_AS.has(said)) return LANGUAGE_AS.get(said);
+  // "ko-KR", "zh_TW", "en-US", "Korean (South Korea)": the first part that says.
+  for (const part of said.split(/[\s\-_/,;:().|]+/)) if (LANGUAGE_AS.has(part)) return LANGUAGE_AS.get(part);
+  // A code not in the list: its first part, when it looks like one ("sv-SE" → "sv").
+  const first = said.split(/[-_]/)[0];
+  return /^[a-z]{2,3}$/.test(first) ? first : null;
+}
+
+/** The language a book is in: what its file says, unless its title is plainly written in another (Hangul, kana, Han). */
+export function languageOfBook(book) {
+  const said = languageCode(book?.lang);
+  const writing = writingOfBook(book);
+  // The writing the title is mostly in, of those that tell a language.
+  let seen = null;
+  if (writing) {
+    if ('kana' in writing) seen = 'ja';
+    else {
+      let most = 0;
+      for (const [bucket, share] of Object.entries(writing)) {
+        if (WRITING_LANGUAGE[bucket] && share > most) { most = share; seen = WRITING_LANGUAGE[bucket]; }
+      }
+    }
+  }
+  if (!seen) return said || (writing && 'latin' in writing && !('accented' in writing) ? 'en' : null);
+  if (!said) return seen;
+  // Han in a book that says Japanese or Korean: that language. Otherwise the writing outweighs the word.
+  if (seen === 'zh' && (said === 'ja' || said === 'ko')) return said;
+  return seen;
+}
 
 /** Which book this is an edition of: its bundle, where the bundle holds, or itself. */
 export function workOf(book, byId) {
