@@ -75,7 +75,8 @@ const NOTICE = /(공지|휴재|휴재\s*공지|연재\s*(?:중단|재개)|notice
 const JUNK = new RegExp('(https?://|www\\.[a-z]|\\b[a-z0-9-]+\\.(?:com|net|org|io|me|co|kr|cn|jp|xyz|info)\\b|'
   + 'translator\\s*:|editor\\s*:|proofreader\\s*:|\\bTL\\s*(?:note|:)|\\bT/N\\b|\\bED\\s*:|patreon|ko-?fi|discord\\.(?:gg|com)|(?:our|join|the)\\s+discord\\s+(?:server|channel)|'
   + 'previous chapter|next chapter|no (?:previous|next) chapter|table of contents|suggest an edit|'
-  + 'read (?:the )?(?:latest|more) (?:chapters? )?(?:at|on)|read (?:it|this) (?:at|on) \\S+\\.(?:com|net|org)|support (?:us|me|the translator)|join our (?:discord|patreon|server|community)|'
+  // "support me" alone is the story's ("Rene hurried to support me"): the site's asks where, or whom.
+  + 'read (?:the )?(?:latest|more) (?:chapters? )?(?:at|on)|read (?:it|this) (?:at|on) \\S+\\.(?:com|net|org)|support (?:us|me) (?:on|at|via|through)\\b|support the translator|join our (?:discord|patreon|server|community)|'
   + 'novelupdates|wuxiaworld|webnovel\\.com|royalroad|'
   + '무단\\s*(?:전재|복제|배포)|다음\\s*화\\s*보기|이전\\s*화|선작\\s*(?:(?:과|와|,|및|이랑|하고)\\s*)?(?:추천|댓글|부탁)|추천\\s*부탁|댓글\\s*부탁|'
   + '精校|最新章节|请收藏|本章未完|点击下一页|手机阅读|笔趣阁|求月票|求推荐票|求订阅|天才一秒|百度搜索|'
@@ -100,7 +101,10 @@ const MOJIBAKE = /(�|Ã[\x80-\xbf¡-¿]|â€|Â\s|ì[\x80-\xbf]|ë[\x80-\xbf]
 const TERMINAL = new Set('.!?…。！？」』”’"\')）]】》〉〕~～—―-♪★☆*ㅋㅎㅠㅜㄷ:;>');
 const KO_END = new Set('다요죠까네군지야어아고며서게데나자라니든걸해와과임음함됨듯중것뿐만도오여냐럼');
 const LOWER_START = /^[a-z]/;
-const CONT_START = /^[、。，,.;:)）」』]/;
+// Not "...Ah." -- a line opening on an ellipsis is a pause, not the last chapter's sentence going on.
+const CONT_START = /^(?:[、。，,;:)）」』]|\.(?!\.))/u;
+/* A chapter's name with the site's list's time stamp still on it: "Chapter 160 6d ago". */
+const AGO = /(?:\s|^)(?:\d+\s*(?:s|m|h|d|w|mo|y|secs?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?)\s+ago|(?:an?|one)\s+(?:hour|day|week|month|year)\s+ago|yesterday|\d+\s*(?:초|분|시간|일|주|개월|달|년)\s*전|\d+\s*(?:秒|分钟|分鐘|小时|小時|天|周|週|个月|個月|年)前|\d+\s*(?:秒|分|時間|日|週間|か月|ヶ月|年)前)\s*$/iu;
 
 const nfkc = (s) => String(s).normalize('NFKC');
 const norm = (s) => nfkc(s).replace(/\s+/gu, '').toLowerCase();
@@ -275,12 +279,84 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
   const boiler = new Map([...edge].filter(([nl, v]) => v[0] >= thr && v[1] >= 0.7 * v[0]
     && !(meta.title && nl === norm(meta.title)) && findNum(v[2][1]) === null));
   const site = (l) => boiler.has(norm(l)) || (JUNK.test(l) && len(l) < 160);
+  /* The page around the chapter, taken with it: a block after the story the
+   * same in most chapters -- "You may also like", the ratings, the reading
+   * settings, the player -- far more than the last few lines looked at
+   * below, so a chapter "ended" on "Speed 1×", every one of them. Found as
+   * the run of lines most chapters share: from the first shared line after
+   * which at least half the lines are shared ones, three of them at least, no
+   * three lines running of the chapter's own among them --
+   * anywhere after the first line: a short chapter's story is less than the
+   * page after it. One finding for the book, not one a chapter. */
+  const inChapters = new Map();
+  for (const c of chs) {
+    for (const nl of new Set(c.lines.filter((l) => len(l) <= 100 && !isSep(l)).map(norm))) {
+      if (nl) inChapters.set(nl, (inChapters.get(nl) || 0) + 1);
+    }
+  }
+  const shareAt = Math.max(5, 0.3 * chs.length);
+  const titleNorm = meta.title ? norm(meta.title) : null;
+  const shared = (l) => len(l) <= 100 && !isSep(l) && norm(l) !== titleNorm && (inChapters.get(norm(l)) || 0) >= shareAt;
+  /* Unbroken, as well: three lines running that no other chapter has are the
+   * story, and the page ends there ("6 reactions", one line of its own among
+   * the page's, is the page's). A chapter of two of the site's pages has the
+   * page's footer in its middle as well as at its end, and counted over all
+   * that followed, it took half the story for the page. */
+  const tailFrom = (b) => {
+    let count = 0;
+    let own = 0;
+    let from = b.length;
+    for (let k = b.length - 1; k >= 1; k -= 1) {
+      if (!shared(b[k])) {
+        own += 1;
+        if (own >= 3) break;
+        continue;
+      }
+      own = 0;
+      count += 1;
+      if (count >= 3 && count * 2 >= b.length - k) from = k;
+    }
+    return from;
+  };
+  /* And the same page in the middle: a chapter of two of the site's pages,
+   * joined, has the first page's footer between them -- the story's end was
+   * then that footer's last line. A run of shared lines (two of the
+   * chapter's own between them at most, four at least, most of the run them)
+   * of the site's lines only: lines the pages after the story have, or the
+   * site's words -- not a short line of the story's own many chapters share
+   * ("Mm."), which would carry the run on into the story. A status window
+   * repeated through a story is not the site's either. */
+  const pageLines = new Set();
+  for (const c of chs) for (const l of c.lines.slice(tailFrom(c.lines))) if (shared(l)) pageLines.add(norm(l));
+  const sites = (l) => len(l) <= 160 && (pageLines.has(norm(l)) || boiler.has(norm(l)) || JUNK.test(l));
+  const insideRuns = (b) => {
+    const runs = [];
+    let k = 0;
+    while (k < b.length) {
+      if (!sites(b[k])) { k += 1; continue; }
+      let end = k;
+      let count = 1;
+      let j = k + 1;
+      while (j < b.length && j - end <= 3) {
+        if (sites(b[j])) { end = j; count += 1; }
+        j += 1;
+      }
+      if (count >= 4 && count >= 0.6 * (end - k + 1)) runs.push([k, end]);
+      k = end + 1;
+    }
+    return runs;
+  };
   chs.forEach((c, at) => {
     c.i = at + 1;
     const L = c.lines;
     let st = 0;   // site lines above the heading
     while (st < Math.min(4, L.length) && site(L[st])) st += 1;
     [c.heads, c.body] = splitHeading(L.slice(st), c.title, meta.title);
+    const cut = tailFrom(c.body);
+    c.tail = c.body.slice(cut);
+    c.body = c.body.slice(0, cut);
+    c.inside = [];
+    for (const [from, to] of insideRuns(c.body).reverse()) c.inside.unshift(...c.body.splice(from, to - from + 1));
     const b = c.body;   // the story: the body without site text at its end
     let en = b.length;
     for (let k = Math.max(0, b.length - 8); k < b.length; k += 1) if (site(b[k])) { en = k; break; }
@@ -619,6 +695,81 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
       }
     }
   }
+  /* The same chapter told twice in other words: a second translation of it,
+   * or one put up again rewritten, a chapter or two on -- "The moment they
+   * heard her words" in #49, "The instant they heard her words" in #51, the
+   * numbering going on as if they were new. No line the same, so the check
+   * above misses it. Each chapter's first and last thirds are compared with
+   * the next few's, by pairs of words (in Chinese, Japanese and Korean, runs of
+   * three characters), weighted by how rare they are in the book: the same
+   * telling begins and ends the same; a story going on into its next chapter
+   * shares its names and its scene, but not both ends. Measured on books at
+   * hand: twice-told chapters 0.33-0.42, every other pair 0.14 or under.
+   * Bounded for a long book: the rarity from up to 200 chapters, and only the
+   * last few chapters' counts held at once. */
+  {
+    const hash = (t) => { let h = 0x811c9dc5; for (let i = 0; i < t.length; i += 1) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193); } return h >>> 0; };
+    const ends = (c) => {
+      const text = c.story.join('\n');
+      const out = [];
+      if (lang === 'en') {
+        const w = nfkc(text).toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+        for (let k = 0; k + 1 < w.length; k += 1) { const h = hash(`${w[k]} ${w[k + 1]}`); if ((h & 3) === 0) out.push(h); }
+      } else {
+        const t = chars(nfkc(text).replace(/[^\p{L}\p{N}]+/gu, ''));
+        for (let k = 0; k + 2 < t.length; k += 1) { const h = hash(t[k] + t[k + 1] + t[k + 2]); if ((h & 7) === 0) out.push(h); }
+      }
+      const n = out.length;
+      return n >= 60 ? [out.slice(0, Math.ceil(n / 3)), out.slice(Math.floor((2 * n) / 3))] : null;
+    };
+    const told = chs.filter((c) => c.size > 0 && !c.special && !c.notice && !c.extra && !c.divider);
+    const every = Math.max(1, Math.ceil(told.length / 200));
+    const df = new Map();
+    let sampled = 0;
+    for (let k = 0; k < told.length; k += every) {
+      const e = ends(told[k]);
+      if (!e) continue;
+      sampled += 1;
+      for (const h of new Set([...e[0], ...e[1]])) df.set(h, (df.get(h) || 0) + 1);
+    }
+    const weigh = (list) => {
+      const tf = new Map();
+      for (const h of list) tf.set(h, (tf.get(h) || 0) + 1);
+      const v = new Map();
+      let n = 0;
+      for (const [h, f] of tf) {
+        const x = f * Math.log((sampled + 1) / ((df.get(h) || 0) + 0.5));
+        if (x > 0) { v.set(h, x); n += x * x; }
+      }
+      return [v, Math.sqrt(n)];
+    };
+    const cos = (a, b) => {
+      const [small, large] = a[0].size < b[0].size ? [a, b] : [b, a];
+      let d = 0;
+      for (const [h, x] of small[0]) { const y = large[0].get(h); if (y) d += x * y; }
+      return d / (a[1] * b[1] || 1);
+    };
+    const recent = [];
+    for (const c of told) {
+      const e = sampled >= 3 ? ends(c) : null;
+      const v = e ? [weigh(e[0]), weigh(e[1])] : null;
+      if (v) {
+        for (const [a, va] of recent) {
+          const pair = `${Math.min(a.i, c.i)}:${Math.max(a.i, c.i)}`;
+          if (seenPairs.has(pair)) continue;
+          const alike = Math.min(cos(va[0], v[0]), cos(va[1], v[1]));
+          if (alike >= 0.25) {
+            seenPairs.add(pair);
+            R.add('✗', W(c), `tells the same as #${a.i} ${clip(a.label, 40)}, in other words — the same chapter twice (another translation, or put up again)?`,
+              `#${a.i}: ${clip(a.story[0] || '', 70)}`, `#${c.i}: ${clip(c.story[0] || '', 70)}`);
+          }
+        }
+        // The last five that could be measured: one too short to is passed over, not held.
+        recent.push([c, v]);
+        if (recent.length > 5) recent.shift();
+      }
+    }
+  }
   for (const c of chs) {
     const L = c.body.map(norm);
     const pos = new Map();
@@ -655,6 +806,31 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
       }
     }
   }
+  /* A few lines (an author's sign-off, prev/next) are said line by line below,
+   * as before; a page's worth -- eight lines and more -- once, as the page. */
+  const tails = chs.filter((c) => c.tail.length >= 3);
+  const typical = tails.length ? Math.round(median(tails.map((c) => c.tail.length))) : 0;
+  const page = tails.length >= Math.max(2, shareAt * 0.5) && typical >= 8;
+  const inTail = new Set(page ? tails.flatMap((c) => c.tail.map(norm)) : []);
+  if (page) {
+    // Lines from along it, not the first five: what it begins with, the middle, the end.
+    const lines = [...new Map(tails[0].tail.filter((l) => shared(l) && len(l) >= 4).map((l) => [norm(l), l])).values()];
+    const ex = [...new Set([0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(f * (lines.length - 1))))]
+      .filter((k) => k >= 0).map((k) => clip(lines[k], 40));
+    R.add('✗', tails.length === chs.length ? '' : W(tails[0]) + (tails.length > 1 ? ` (+${tails.length - 1} more chapters)` : ''),
+      `the site's page after the story in ${tails.length} chapter${tails.length === 1 ? '' : 's'} (about ${typical} lines each) — `
+      + 'taken with the chapter when it was downloaded', ex.join(' · '));
+  }
+  const joined = chs.filter((c) => c.inside.length);
+  if (joined.length) {
+    const lines = [...new Map(joined[0].inside.filter((l) => len(l) >= 4).map((l) => [norm(l), l])).values()];
+    const ex = [...new Set([0, 0.5, 1].map((f) => Math.round(f * (lines.length - 1))))].filter((k) => k >= 0).map((k) => clip(lines[k], 40));
+    R.add('✗', W(joined[0]) + (joined.length > 1 ? ` (+${joined.length - 1} more chapters)` : ''),
+      `the site's page text inside ${joined.length} chapter${joined.length === 1 ? '' : 's'} as well, in the middle of the story (where a chapter's pages were joined)`,
+      ex.join(' · '));
+    for (const c of joined) for (const l of c.inside) inTail.add(norm(l));
+  }
+  for (const [key, hits] of [...junkHits]) if (hits.every(([, l]) => inTail.has(norm(l)))) junkHits.delete(key);
   const junkSorted = [...junkHits].sort((x, y) => y[1].length - x[1].length);
   for (const [, hits] of junkSorted.slice(0, 25)) {
     const [c, l] = hits[0];
@@ -662,7 +838,7 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
   }
   if (junkHits.size > 25) R.add('?', '', `…${junkHits.size - 25} more different site-text lines`);
   for (const [nl, [n, , [, l]]] of [...boiler].sort((x, y) => y[1][0] - x[1][0])) {
-    if (junkHits.has(nl)) continue;
+    if (junkHits.has(nl) || inTail.has(nl)) continue;
     if (AUTHOR_NOTE.test(l)) R.add('·', '', `author's-note divider in ${n} chapters`, clip(l, 120));
     else R.add('?', '', `same line at the start/end of ${n} chapters (site boilerplate?)`, clip(l, 120));
   }
@@ -721,7 +897,14 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
   } else R.add('?', '', 'no contents (nav / ncx) found');
   const dl = (meta.language || '').toLowerCase().split('-')[0];
   if (dl !== lang) {
-    R.add('?', '', `language tag is "${meta.language || 'missing'}" but the text is ${{ ko: 'Korean', ja: 'Japanese', zh: 'Chinese', en: 'English' }[lang]} (${lang})`);
+    const named = `${{ ko: 'Korean', ja: 'Japanese', zh: 'Chinese', en: 'English' }[lang]} (${lang})`;
+    R.add('?', '', meta.language ? `language tag is "${meta.language}" but the text is ${named}` : `no language tag; the text is ${named}`);
+  }
+  // Names with the site's "6d ago" on them: the list's time stamps, taken as it was.
+  const dated = chs.filter((c) => c.title && AGO.test(c.title));
+  if (dated.length) {
+    R.add('?', W(dated[0]) + (dated.length > 1 ? ` (+${dated.length - 1} more)` : ''),
+      `${dated.length} chapter name${dated.length === 1 ? ' ends' : 's end'} with the site's time stamp ("${clip(AGO.exec(dated[0].title)[0].trim(), 20)}") — taken from its list as it was`);
   }
   if (!meta.creator) R.add('·', '', 'no author in the metadata');
 

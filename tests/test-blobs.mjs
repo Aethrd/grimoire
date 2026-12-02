@@ -430,6 +430,68 @@ await t('the check, told by a finished book (101번째 용사가 되었다): wha
   assert.ok(!wrong.said('·', /short by design/), 'a series that skipped a part was called short by design');
 });
 
+await t('the check, told by a book downloaded with the site\'s page (My Wife Is an Elf): the page said once, the story\'s ends read past it, a chapter told twice caught', async () => {
+  /* Its report: 165 chapters "ending without finishing" on "Speed1×" -- the
+   * reading page's player, ratings and "You may also like", taken with every
+   * chapter -- one "split in the wrong place" from "...Ah.", "Rene hurried to
+   * support me" called site text; and the one real fault in it missed: #51
+   * and #52 the same as #49 and #50, in another translation. */
+  const check = await import(new URL('../app/src/main/assets/www/js/check.js', import.meta.url).href);
+  let seed = 7;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const vocab = Array.from({ length: 600 }, (_, k) => `w${k.toString(36)}${'aeiou'[k % 5]}`);
+  const sentence = () => {
+    const n = 9 + Math.floor(rnd() * 8);
+    const w = Array.from({ length: n }, () => vocab[Math.floor(rnd() * vocab.length)]);
+    return `${w[0][0].toUpperCase()}${w.join(' ').slice(1)}.`;
+  };
+  const prose = () => Array.from({ length: 40 }, sentence);
+  // The same telling, other words: every fourth word another.
+  const retold = (lines) => lines.map((l) => l.split(' ').map((w, k) => (k % 4 === 1 ? vocab[(vocab.indexOf(w.replace('.', '')) + 301) % 600] + (w.endsWith('.') ? '.' : '') : w)).join(' '));
+  const page = (k) => ['You may also like', 'A Farmer and a Goblin Village', 'Comedy', 'Rewriting the Ending', 'Drama',
+    'What did you think of this chapter?', `${k % 7} reactions`, 'Rate this chapter', '1 out of 5 stars', '5 out of 5 stars',
+    'Reading width', 'Focused', 'Wide', 'Auto-Scroll', 'Speed', '240 wpm', 'Tap to turn pages', 'Pitch1', 'Vol100', 'Speed1×'];
+  const told = [];
+  for (let k = 0; k < 20; k += 1) told.push(prose());
+  told[13] = retold(told[11]);          // #14 tells #12 again
+  told[6][0] = 'Rene hurried to support me, her eyes wide with alarm.';
+  told[8].push('"...Ah."');
+  told[9][0] = '...Ah.';
+  const chapters = told.map((lines, k) => ({
+    file: `c${k + 1}.xhtml`, title: `Chapter ${k + 1}${k >= 17 ? ` ${20 - k}d ago` : ''}`, imgs: 0,
+    lines: [`Chapter ${k + 1}`, ...lines, ...page(k)],
+  }));
+  const run = (list, meta = { title: 'My Wife Is an Elf', creator: '', language: '' }) => {
+    const res = check.analyse({ meta, chapters: list, toc: list.map((c) => [c.file, c.title]), names: new Set(list.map((c) => c.file)), missingImgs: [], coverDupes: [] });
+    const said = (sev, rx) => res.items.some((x) => x.sev === sev && rx.test(`${x.where} ${x.msg} ${x.excerpt.join(' ')}`));
+    return { res, said, text: check.reportText(res) };
+  };
+  const r = run(chapters);
+  assert.ok(r.said('✗', /the site's page after the story in 20 chapters \(about 20 lines each\)/), r.text);
+  assert.ok(!r.said('?', /ends without finishing|same line at the start\/end/), r.text);
+  assert.ok(!r.said('✗', /split in the wrong place/), r.text);
+  assert.ok(!r.said('?', /site\/translator text/), r.text);
+  assert.ok(r.said('✗', /#14 Chapter 14 tells the same as #12 Chapter 12, in other words/), r.text);
+  assert.equal(r.res.items.filter((x) => /tells the same/.test(x.msg)).length, 1, r.text);
+  assert.ok(r.said('?', /3 chapter names end with the site's time stamp \("3d ago"\)/), r.text);
+  assert.ok(r.said('?', /no language tag; the text is English/), r.text);
+
+  // The page put in the middle as well, where a chapter's two pages were joined.
+  const joined = chapters.map((c, k) => (k < 10 ? c : { ...c, lines: [...c.lines.slice(0, 21), ...page(k), ...c.lines.slice(21)] }));
+  const j = run(joined);
+  assert.ok(j.said('✗', /the site's page text inside 10 chapters as well, in the middle of the story/), j.text);
+  assert.ok(!j.said('?', /ends without finishing|very short|short:/), j.text);
+
+  // A book with none of it: nothing of it said.
+  const clean = run(told.map((lines, k) => ({ file: `c${k + 1}.xhtml`, title: `Chapter ${k + 1}`, imgs: 0, lines: [`Chapter ${k + 1}`, ...lines] })).filter((c, k) => k !== 13),
+    { title: 'Clean', creator: 'x', language: 'en' });
+  assert.ok(!clean.said('✗', /site's page|tells the same/), clean.text);
+  assert.ok(!clean.said('?', /time stamp|language tag/), clean.text);
+  // A story's "support me" is the story's; a site's ask is still the site's.
+  assert.ok(!check.analyse({ meta: { title: 'x', creator: 'x', language: 'en' }, chapters: [{ file: 'a', title: 'Chapter 1', imgs: 0, lines: ['Chapter 1', 'She came to support me.'] }], toc: [], names: new Set(['a']) }).items.some((x) => /site\/translator/.test(x.msg)));
+  assert.ok(check.analyse({ meta: { title: 'x', creator: 'x', language: 'en' }, chapters: [{ file: 'a', title: 'Chapter 1', imgs: 0, lines: ['Chapter 1', 'It rained.', 'Support me on Patreon for early chapters!'] }], toc: [], names: new Set(['a']) }).items.some((x) => /site\/translator/.test(x.msg)));
+});
+
 await t('a book checked for what goes wrong in a download: gaps, typos, duplicates, placeholders, cut chapters, site text -- as epub_check.py does', async () => {
   const check = await import(new URL('../app/src/main/assets/www/js/check.js', import.meta.url).href);
   const prose = (n) => Array.from({ length: 12 }, (_, k) => `그는 ${n}번째 날의 ${k + 1}번째 일을 천천히 끝냈다. 하늘은 맑고 바람은 조용했다.`);
