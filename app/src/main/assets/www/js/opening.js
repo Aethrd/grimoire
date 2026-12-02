@@ -601,8 +601,7 @@ export function playScene(canvas, { faint = false, glyphs = '', letters: letters
         // Toxic: dark green, swelling and ebbing like something alive.
         look.alpha = 0.6 + 0.25 * Math.sin(now / 700 + seed * 5);
         look.toxic = clamp(t / 1) * 1.2; look.width = 2.6; look.halo = 0.6 * clamp(t / 1);
-        // Heavy with it: the circle sagging a little under the slime.
-        look.sag = Math.min(0.012, t * 0.004);
+        // No sagging: the circle lies on the page, and nothing on it hangs.
         break;
       case 'erode': look.alpha = 0.6; look.keep = clamp(1 - t * (0.12 + seed * 0.18), 0.06, 1); break;
       case 'burn':
@@ -866,11 +865,43 @@ export function playScene(canvas, { faint = false, glyphs = '', letters: letters
 
     /* Poison: toxic, glowing -- the lines a sick bright green, coated in
      * slime that clumps and runs together, glowing; green smoke curling up
-     * off it in wisps; drops oozing off; bubbles; glowing motes drifting up;
-     * the green light of it over everything. */
+     * off it in wisps; bubbles; glowing motes drifting up; the green light of
+     * it over everything. And the poison welling up from the circle's heart
+     * and spreading out over the page: the circle lies on the paper, so
+     * nothing drips down -- it pools, its edge creeping outward unevenly in
+     * lobes, and runs out from the rings in thin fingers along the paper. */
     poison(c, place, k, now, dt) {
       circleGlow(c, place, [70, 230, 90], 0.2 * k);
       const grow = clamp(c.since / 3);
+      const ringR = Math.max(...c.segs[0].map(([x, y]) => Math.hypot(x, y))) || 0.3;
+      // The pool: lobes of its own, each creeping out at its own pace.
+      let pool = c.fx.find((f) => f.kind === 'pool');
+      if (!pool) {
+        pool = { kind: 'pool', life: 0, lobes: Array.from({ length: 5 }, () => ({ n: Math.floor(rand(2, 7)), amp: rand(0.05, 0.14), phase: rand(0, TAU), drift: rand(-0.25, 0.25) })) };
+        c.fx.push(pool);
+      }
+      pool.life += dt;
+      // Out fast at first, then slower and slower: welling up, then seeping.
+      const reach = ringR * (1.32 * (1 - Math.exp(-pool.life / 2.2)));
+      const edgeOf = (th) => {
+        let r = 1;
+        for (const l of pool.lobes) r += l.amp * Math.sin(l.n * th + l.phase + pool.life * l.drift);
+        return reach * r;
+      };
+      if (reach > ringR * 0.02) {
+        const rim = [];
+        for (let i = 0; i < 72; i += 1) { const th = (i / 72) * TAU; const r = edgeOf(th); rim.push(screenOf(place, [r * Math.cos(th), r * Math.sin(th)])); }
+        const o = screenOf(place, [0, 0]);
+        const far = Math.max(...rim.map((q) => Math.hypot(q.x - o.x, q.y - o.y))) || 1;
+        const g = ctx.createRadialGradient(o.x, o.y, 0, o.x, o.y, far);
+        g.addColorStop(0, `rgba(40,150,45,${0.42 * k})`); g.addColorStop(0.75, `rgba(30,125,38,${0.36 * k})`); g.addColorStop(1, `rgba(20,95,28,${0.5 * k})`);
+        ctx.fillStyle = g; path(rim); ctx.fill();
+        // Its edge: the darker line a spill leaves, and the light along it.
+        ctx.strokeStyle = `rgba(18,80,24,${0.6 * k})`; ctx.lineWidth = 1.6 * S; path(rim); ctx.stroke();
+        ctx.save(); ctx.globalCompositeOperation = 'lighter';
+        ctx.strokeStyle = `rgba(120,255,110,${0.28 * k})`; ctx.lineWidth = 0.8 * S; path(rim); ctx.stroke();
+        ctx.restore();
+      }
       // The slime: one mass, so where it gathers it runs together.
       const goo = `rgba(30,120,36,${0.9 * k})`;
       ctx.strokeStyle = goo; ctx.fillStyle = goo; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
@@ -905,8 +936,12 @@ export function playScene(canvas, { faint = false, glyphs = '', letters: letters
         ctx.fillStyle = `rgba(230,255,200,${0.75 * k})`;
         ctx.beginPath(); ctx.ellipse(q.x - r * 0.45, q.y - r * 0.25, r * 0.28, r * 0.16, -0.4, 0, TAU); ctx.fill();
         a.timer -= dt;
-        if (a.timer <= 0 && c.fx.filter((f) => f.kind === 'drip').length < 8) {
-          c.fx.push({ kind: Math.random() < 0.55 ? 'drip' : 'bubble', p: a.p, life: 0, size: rand(2, 3.6), fall: 0, v: 0, snapped: 0 });
+        if (a.timer <= 0) {
+          // A finger running out from it along the paper, away from the heart; or a bubble welling up.
+          if (Math.random() < 0.5 && c.fx.filter((f) => f.kind === 'runnel').length < 8) {
+            const d = Math.hypot(a.p[0], a.p[1]) || 1;
+            c.fx.push({ kind: 'runnel', p: a.p, ux: a.p[0] / d, uy: a.p[1] / d, life: 0, span: rand(3.5, 5.5), len: rand(0.16, 0.34) * ringR, wind: rand(-1, 1), size: rand(1.4, 2.6) });
+          } else c.fx.push({ kind: 'bubble', p: a.p, life: 0, size: rand(2, 3.6) });
           a.timer = rand(1.5, 5);
         }
       }
@@ -919,43 +954,30 @@ export function playScene(canvas, { faint = false, glyphs = '', letters: letters
         const a = c.anchors[Math.floor(Math.random() * c.anchors.length)];
         c.fx.push({ kind: 'mote', p: a.p, life: 0, drift: rand(-6, 6), size: rand(0.6, 1.4) });
       }
-      const gloop = (x, y, r, stretch) => {
-        const g = ctx.createRadialGradient(x - r * 0.3, y - r * 0.3, 0, x, y, r * 1.5);
-        g.addColorStop(0, `rgba(200,255,150,${0.95 * k})`); g.addColorStop(0.45, `rgba(70,200,60,${0.95 * k})`); g.addColorStop(1, `rgba(20,90,24,${0.97 * k})`);
-        ctx.fillStyle = g;
-        ctx.save(); ctx.translate(x, y); ctx.scale(1, -1); teardrop(0, 0, r * 2, r * (2 + stretch)); ctx.restore();
-        ctx.fill();
-        ctx.fillStyle = `rgba(235,255,210,${0.75 * k})`;
-        ctx.beginPath(); ctx.ellipse(x - r * 0.35, y + r * 0.1, r * 0.25, r * 0.4, 0.3, 0, TAU); ctx.fill();
-      };
       for (const f of c.fx) {
+        if (f.kind === 'pool') continue;   // drawn above, its time kept there
         f.life += dt;
         const q = screenOf(place, f.p);
-        if (f.kind === 'drip') {
-          const swell = clamp(f.life / 1.6);
-          const r = f.size * (0.45 + 0.55 * swell) * S;
-          if (f.life > 1.6) {
-            if (!f.snapped) { f.fall += dt * (5 + f.fall * 0.9); if (f.fall > 12 + f.size * 3) f.snapped = f.life; }
-            else { f.v += dt * 90; f.fall += f.v * dt; }
+        if (f.kind === 'runnel') {
+          // Creeping, not falling: out along the paper, slower as it goes, wavering a little.
+          const out = f.len * (1 - Math.exp(-f.life / 1.3));
+          const fade = clamp((f.span - f.life) / 0.8) * k;
+          const pts = [];
+          for (let i = 0; i <= 10; i += 1) {
+            const u = (i / 10) * out, side = Math.sin((u / (f.len || 1)) * 5 + f.wind * 3) * 0.12 * u;
+            pts.push(screenOf(place, [f.p[0] + f.ux * u - f.uy * side, f.p[1] + f.uy * u + f.ux * side]));
           }
-          const y = q.y + f.fall * S + r;
-          if (!f.snapped) {
-            const w = Math.max(0.35, r * 0.9 * (1 - f.fall / 30));
-            ctx.fillStyle = `rgba(40,140,40,${0.92 * k})`;
-            ctx.beginPath();
-            ctx.moveTo(q.x - r * 0.8, q.y);
-            ctx.quadraticCurveTo(q.x - w * 0.5, (q.y + y) / 2, q.x - r * 0.7, y - r * 0.5);
-            ctx.lineTo(q.x + r * 0.7, y - r * 0.5);
-            ctx.quadraticCurveTo(q.x + w * 0.5, (q.y + y) / 2, q.x + r * 0.8, q.y);
-            ctx.closePath(); ctx.fill();
-          } else {
-            const back = clamp((f.life - f.snapped) / 0.35);
-            if (back < 1) {
-              ctx.strokeStyle = `rgba(40,140,40,${0.9 * (1 - back) * k})`; ctx.lineWidth = 0.7 * S;
-              ctx.beginPath(); ctx.moveTo(q.x, q.y); ctx.lineTo(q.x, q.y + (12 * S) * (1 - back) * (1 - back)); ctx.stroke();
-            }
+          ctx.lineCap = 'round';
+          for (let i = 1; i < pts.length; i += 1) {
+            ctx.strokeStyle = `rgba(55,175,60,${0.85 * fade})`;
+            ctx.lineWidth = f.size * (1.25 - (i / pts.length) * 0.6) * S;
+            ctx.beginPath(); ctx.moveTo(pts[i - 1].x, pts[i - 1].y); ctx.lineTo(pts[i].x, pts[i].y); ctx.stroke();
           }
-          gloop(q.x, y, r, f.snapped ? Math.min(1.8, f.v / 40) : 0.4 + swell * 0.4);
+          // Its front: a bead gathered at the end, flat on the page as the pool is.
+          const tip = pts[pts.length - 1], r = f.size * 1.1 * S;
+          const g = ctx.createRadialGradient(tip.x - r * 0.3, tip.y - r * 0.2, 0, tip.x, tip.y, r * 1.4);
+          g.addColorStop(0, `rgba(190,255,150,${0.9 * fade})`); g.addColorStop(0.5, `rgba(60,190,60,${0.9 * fade})`); g.addColorStop(1, `rgba(20,90,24,${0.9 * fade})`);
+          ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(tip.x, tip.y, r * 1.2, r * 0.75, 0, 0, TAU); ctx.fill();
         } else if (f.kind === 'bubble') {
           const rise = f.life * 4 * S, r = f.size * (0.5 + f.life * 0.4) * S;
           const y = q.y - rise;
@@ -991,7 +1013,7 @@ export function playScene(canvas, { faint = false, glyphs = '', letters: letters
           ctx.restore();
         }
       }
-      c.fx = c.fx.filter((f) => (f.kind === 'drip' ? f.fall < 70 : f.kind === 'bubble' ? f.life < 2.3 : f.kind === 'smoke' ? f.life < f.span : f.life < 2));
+      c.fx = c.fx.filter((f) => (f.kind === 'pool' ? true : f.kind === 'runnel' ? f.life < f.span : f.kind === 'bubble' ? f.life < 2.3 : f.kind === 'smoke' ? f.life < f.span : f.life < 2));
     },
 
     // Erode: the rings crumbling, grit breaking off and falling away.
