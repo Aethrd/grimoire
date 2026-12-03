@@ -573,7 +573,7 @@ export const DEFAULT_SETTINGS = {
   noticesOff: [],
   // Fonts of your own, to read in: [{ id, name }] (the files themselves kept apart, see fonts.js).
   fonts: [],
-  veil: 0.62,                     // 62% in dark, 28% in light
+  veil: 0.62,                     // the ground over the picture: dark in dark mode, white in light
   columns: 2,
   // Which folder the shelf is filtered to: null for everything, '' for
   // unfiled. Kept with the rest of the shelf's arrangement rather than in a

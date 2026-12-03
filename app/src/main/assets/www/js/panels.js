@@ -70,12 +70,11 @@ export async function openAppearance(host) {
     button.textContent = label;
     button.setAttribute('aria-pressed', String(settings.themeMode === value));
     button.onclick = async () => {
-      const next = await store.saveSettings({
-        themeMode: value,
-        // The veil defaults differ per ground, so move it with the mode
-        // unless the reader has already chosen their own.
-        veil: value === 'light' ? 0.28 : 0.62,
-      });
+      /* The veil kept as it was: in dark it lays the dark ground over the
+       * picture, in light the light one -- white -- as strongly. It was put
+       * back to 28% for light (62% for dark) at every change of mode, the
+       * veil the reader had chosen lost each time. */
+      const next = await store.saveSettings({ themeMode: value });
       theme.apply(next);
       refreshTheme();
       openAppearance(body);

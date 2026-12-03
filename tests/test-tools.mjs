@@ -3117,6 +3117,33 @@ await t('a font of your own: checked, kept apart from the settings, a face to re
   assert.equal(await store.get('settings', `font:${font.id}`), undefined);
 });
 
+await t('the veil kept through a change of mode: white over the picture in light, dark in dark, as strong in both', async () => {
+  const theme = await import(new URL('../app/src/main/assets/www/js/theme.js', import.meta.url).href);
+  const panels = await import(new URL('../app/src/main/assets/www/js/panels.js', import.meta.url).href);
+  const before = await store.settings();
+  const root = document.documentElement.style;
+  try {
+    theme.apply(await store.saveSettings({ themeMode: 'dark', backgroundImage: 'data:image/png;base64,iVBORw0KGgo=', veil: 0.7 }));
+    const host = document.createElement('div');
+    await panels.openAppearance(host);
+    await settle(50);
+    const mode = (label) => [...host.querySelectorAll('.seg button')].find((b) => b.textContent === label);
+    mode('Light').click();
+    await settle(80);
+    // Not put back to 28%: the veil chosen, the light ground (white) laid over the picture by it.
+    assert.equal((await store.settings()).veil, 0.7);
+    assert.equal(document.documentElement.dataset.mode, 'light');
+    assert.equal(root.getPropertyValue('--bg-image-opacity'), String(1 - 0.7));
+    mode('Dark').click();
+    await settle(80);
+    assert.equal((await store.settings()).veil, 0.7);
+    assert.equal(document.documentElement.dataset.mode, 'dark');
+    assert.equal(root.getPropertyValue('--bg-image-opacity'), String(1 - 0.7));
+  } finally {
+    theme.apply(await store.saveSettings({ themeMode: before.themeMode, backgroundImage: before.backgroundImage, veil: before.veil }));
+  }
+});
+
 await t('the theme gradient: the accent by default, two to five colours of your own with their shares, one direction, kept with a theme', async () => {
   const theme = await import(new URL('../app/src/main/assets/www/js/theme.js', import.meta.url).href);
   const panels = await import(new URL('../app/src/main/assets/www/js/panels.js', import.meta.url).href);
