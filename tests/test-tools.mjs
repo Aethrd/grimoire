@@ -4278,7 +4278,13 @@ await t('a book of pictures read by scrolling reaches its end, and is Finished',
   assert.match(scrolled, /screensInChapter\(\) !== state\.measuredPages\) estimateTotals\(\);/);
   // Showing the bars at the end keeps the end in view.
   const cycle = src.slice(src.indexOf('export function cycleChrome('), src.indexOf('export function setChrome('));
-  assert.ok(cycle.indexOf('scrolledToEnd()') < cycle.indexOf('document.body.dataset.chrome'), 'asked after the bars moved');
+  assert.ok(cycle.indexOf('endKept()') > 0 && cycle.indexOf('endKept()') < cycle.indexOf('document.body.dataset.chrome'), 'asked after the bars moved');
+  /* ...the end of the book, in endless scroll: not of the chapters loaded so
+   * far. Measured in Chromium: a tap for the bars just as the view reached
+   * the end of what was loaded kept it at the end of the next chapter, put on
+   * in the meantime -- a chapter skipped, as long as it is, each time. */
+  assert.match(src, /function endKept\(\) \{\s*return state\.endless \? atBottomOfBook\(\) : scrolledToEnd\(\);\s*\}/);
+  assert.doesNotMatch(src.slice(src.indexOf('export function repaginate('), src.indexOf('function keepPassageWhole(')), /scrolledToEnd\(\)/);
   assert.match(cycle, /repaginate\(\{ atEnd, viewTop \}\)/);
   const repag = src.slice(src.indexOf('export function repaginate('), src.indexOf('function keepPassageWhole('));
   assert.match(repag, /if \(atEnd\) viewport\.scrollTop = viewport\.scrollHeight;/);

@@ -1608,6 +1608,17 @@ function atBottomOfBook() {
   return scrolledToEnd();
 }
 
+/* At the end, to be kept at the end when the view changes height: the end of
+ * the book in endless scroll, not of the chapters loaded so far. Reading on,
+ * the view reaches the end of what is loaded just before the next chapter is
+ * put on; a tap for the bars just then was "at the end", and the end it was
+ * kept at was the next chapter's, put on in the meantime -- a chapter skipped,
+ * by as much as it is long, every time. One chapter at a time (not endless),
+ * the chapter's end is the end, as before. */
+function endKept() {
+  return state.endless ? atBottomOfBook() : scrolledToEnd();
+}
+
 function pageInChapter() {
   if (!isScroll()) return state.page;
   const section = sectionFor(state.chapterIndex);
@@ -1928,7 +1939,7 @@ export function repaginate(opts = {}) {
      * frame) pulled a page still being scrolled back to where it had been: a
      * skip, in a book of text, with nothing else moving to hide it. Only how
      * far the top of the view moved is made good, and the end kept the end. */
-    const atEnd = scrolledToEnd();
+    const atEnd = endKept();
     const viewTop = viewport.getBoundingClientRect().top;
     requestAnimationFrame(() => {
       relayout();
@@ -1956,7 +1967,7 @@ export function repaginate(opts = {}) {
      * anchor to, so showing the bars -- which makes the view shorter --
      * left the last screen hanging part-way up it, and a book just finished
      * was put back on the shelf at 88%. */
-    const atEnd = typeof opts.atEnd === 'boolean' ? opts.atEnd : scrolledToEnd();
+    const atEnd = typeof opts.atEnd === 'boolean' ? opts.atEnd : endKept();
 
     requestAnimationFrame(() => {
       relayout();
@@ -2301,7 +2312,7 @@ const CYCLE = { full: 'copy', copy: 'none', none: 'full' };
 export function cycleChrome() {
   // Asked before the bars change the height of the view, which is the
   // question repaginate would otherwise answer after it.
-  const atEnd = isScroll() && scrolledToEnd();
+  const atEnd = isScroll() && endKept();
   const viewTop = measurable() ? viewport.getBoundingClientRect().top : null;
   const top = isScroll() ? null : topOfPage();
   state.chrome = CYCLE[state.chrome];
