@@ -259,6 +259,76 @@ export function rolesOf(stops) {
   return ROLE_NAMES.map((_, i) => ranked[i % ranked.length]);
 }
 
+/* ── the veil in light mode ──────────────────────────────────────────────
+ *
+ * Light mode is a light ground and dark text, picture or no picture. The veil
+ * lays the ground over the picture -- dark in dark mode, white in light -- but
+ * a dark picture under a light veil came out grey, the dark text on it hard
+ * to read. In light mode the veil is at least as much as keeps the picture's
+ * darker parts (the darkest fifth of it) light: measured from the picture,
+ * small, once. The slider's own value is never changed; only what is shown
+ * is at least that. Dark mode is as the slider says.
+ */
+const LIGHT_ENOUGH = 0.74;          // the darkest fifth at least this light (0-1, as the screen has it)
+const tones = new Map();            // picture -> how light its darkest fifth is (0-1), or null if it cannot be told
+let veiled = null;                  // what the veil was last shown for: { image, veil, dark }
+const pictureKey = (image) => `${image.length}:${image.slice(0, 48)}:${image.slice(-96)}`;
+
+/** How light a picture's darkest fifth is (0-1): from a small copy of it. Null where it cannot be told. */
+function measureTone(image) {
+  return new Promise((done) => {
+    try {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = 48; canvas.height = 48;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) { done(null); return; }
+          ctx.drawImage(img, 0, 0, 48, 48);
+          const data = ctx.getImageData(0, 0, 48, 48).data;
+          const light = [];
+          for (let i = 0; i < data.length; i += 4) {
+            if (data[i + 3] < 128) continue;   // see-through: the ground shows there
+            light.push((0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) / 255);
+          }
+          if (!light.length) { done(null); return; }
+          light.sort((a, b) => a - b);
+          done(light[Math.floor(light.length * 0.2)]);
+        } catch { done(null); }
+      };
+      img.onerror = () => done(null);
+      img.src = image;
+    } catch { done(null); }
+  });
+}
+
+/** For the tests, which draw no pictures: a picture's tone as if measured. */
+export const toneForTest = (image, tone) => tones.set(pictureKey(image), tone);
+
+/** The least veil light mode shows over this picture, or 0 where none is needed or it is not known yet. */
+export function lightVeilFloor(image) {
+  const tone = image ? tones.get(pictureKey(image)) : null;
+  if (tone == null) return 0;
+  const ground = hexToRgb(GROUNDS.light.bg).reduce((a, b) => a + b, 0) / (3 * 255);
+  if (tone >= LIGHT_ENOUGH) return 0;
+  return Math.min(0.95, Math.max(0, (LIGHT_ENOUGH - tone) / (ground - tone)));
+}
+
+function showVeil(image, veil, dark) {
+  veiled = { image, veil, dark };
+  const shown = dark ? veil : Math.max(veil, lightVeilFloor(image));
+  document.documentElement.style.setProperty('--bg-image-opacity', String(1 - shown));
+  const key = pictureKey(image);
+  if (dark || tones.has(key)) return;
+  tones.set(key, null);   // asked once: not again while it is measured, nor if it cannot be
+  measureTone(image).then((tone) => {
+    tones.set(key, tone);
+    // Still the picture shown, in light mode: shown again with what was learned.
+    if (tone != null && veiled && veiled.image === image && !veiled.dark) showVeil(image, veiled.veil, false);
+  });
+}
+
 /** Push the whole computed theme onto :root as custom properties. */
 export function apply(settings) {
   const mode = settings.themeMode === 'system'
@@ -395,8 +465,9 @@ export function apply(settings) {
 
   if (settings.backgroundImage) {
     root.setProperty('--bg-image', `url("${settings.backgroundImage}")`);
-    root.setProperty('--bg-image-opacity', String(1 - settings.veil));
+    showVeil(settings.backgroundImage, settings.veil, dark);
   } else {
+    veiled = null;
     root.setProperty('--bg-image', 'none');
     root.setProperty('--bg-image-opacity', '0');
   }

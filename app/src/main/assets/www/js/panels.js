@@ -157,12 +157,23 @@ export async function openAppearance(host) {
     veil.innerHTML = `<label><span>Veil</span><span>${Math.round(settings.veil * 100)}%</span></label>`;
     const input = document.createElement('input');
     Object.assign(input, { type: 'range', min: 0, max: 0.95, step: 0.01, value: settings.veil });
+    // Light mode keeps a dark picture light enough for dark text (theme.lightVeilFloor): said under the slider, quietly.
+    const floorNote = document.createElement('p');
+    floorNote.className = 'muted veil-floor';
+    const sayFloor = (value) => {
+      const floor = document.documentElement.dataset.mode === 'light' ? theme.lightVeilFloor(settings.backgroundImage) : 0;
+      floorNote.hidden = !(floor > value + 0.005);
+      floorNote.textContent = `Light mode shows at least ${Math.round(floor * 100)}% over this picture, so the text stays dark on light.`;
+    };
     input.oninput = async () => {
       const next = await store.saveSettings({ veil: parseFloat(input.value) });
       veil.querySelector('label span:last-child').textContent = `${Math.round(next.veil * 100)}%`;
       theme.apply(next);
+      sayFloor(next.veil);
     };
     veil.appendChild(input);
+    veil.appendChild(floorNote);
+    sayFloor(settings.veil);
     bg.appendChild(veil);
 
     const clear = document.createElement('button');

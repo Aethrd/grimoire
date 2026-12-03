@@ -3144,6 +3144,48 @@ await t('the veil kept through a change of mode: white over the picture in light
   }
 });
 
+await t('light mode is a light ground and dark text: over a dark picture the veil shows at least enough white, the slider left as set; dark mode as the slider says', async () => {
+  const theme = await import(new URL('../app/src/main/assets/www/js/theme.js', import.meta.url).href);
+  const panels = await import(new URL('../app/src/main/assets/www/js/panels.js', import.meta.url).href);
+  const before = await store.settings();
+  const root = document.documentElement.style;
+  const dim = 'data:image/png;base64,ZGFyay1waWN0dXJl';
+  const pale = 'data:image/png;base64,cGFsZS1waWN0dXJl';
+  theme.toneForTest(dim, 0.15);     // its darkest fifth: ink
+  theme.toneForTest(pale, 0.9);     // a pale picture: light already
+  try {
+    const floor = theme.lightVeilFloor(dim);
+    assert.ok(floor > 0.65 && floor < 0.8, `floor ${floor}`);
+    assert.equal(theme.lightVeilFloor(pale), 0);
+    assert.equal(theme.lightVeilFloor(null), 0);
+    // Light, the slider at 30%: shown at the floor; the setting itself not touched.
+    theme.apply(await store.saveSettings({ themeMode: 'light', backgroundImage: dim, veil: 0.3 }));
+    assert.equal(root.getPropertyValue('--bg-image-opacity'), String(1 - floor));
+    assert.equal((await store.settings()).veil, 0.3);
+    const host = document.createElement('div');
+    await panels.openAppearance(host);
+    await settle(50);
+    const note = host.querySelector('.veil-floor');
+    assert.ok(note && !note.hidden, 'the floor is not said');
+    assert.match(note.textContent, new RegExp(`at least ${Math.round(floor * 100)}%`));
+    // Above the floor: the slider's own.
+    theme.apply(await store.saveSettings({ veil: 0.9 }));
+    assert.equal(root.getPropertyValue('--bg-image-opacity'), String(1 - 0.9));
+    // A pale picture: as the slider says.
+    theme.apply(await store.saveSettings({ backgroundImage: pale, veil: 0.3 }));
+    assert.equal(root.getPropertyValue('--bg-image-opacity'), String(1 - 0.3));
+    // Dark: as the slider says, the dark picture too; and nothing said under it.
+    theme.apply(await store.saveSettings({ themeMode: 'dark', backgroundImage: dim, veil: 0.3 }));
+    assert.equal(root.getPropertyValue('--bg-image-opacity'), String(1 - 0.3));
+    const dark = document.createElement('div');
+    await panels.openAppearance(dark);
+    await settle(50);
+    assert.ok(dark.querySelector('.veil-floor').hidden);
+  } finally {
+    theme.apply(await store.saveSettings({ themeMode: before.themeMode, backgroundImage: before.backgroundImage, veil: before.veil }));
+  }
+});
+
 await t('the theme gradient: the accent by default, two to five colours of your own with their shares, one direction, kept with a theme', async () => {
   const theme = await import(new URL('../app/src/main/assets/www/js/theme.js', import.meta.url).href);
   const panels = await import(new URL('../app/src/main/assets/www/js/panels.js', import.meta.url).href);
