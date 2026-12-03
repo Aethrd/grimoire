@@ -1767,6 +1767,66 @@ ${body}
   });
 }
 
+/* ── Azure Chronicles: the chapter, not its page ─────────────────────── */
+
+{
+  // Laid out as its chapters are (from a book downloaded from it: My Wife Is an Elf).
+  const told = Array.from({ length: 20 }, (_, i) => `<p>The ${i + 1}th paragraph, in which Rene wakes before the sun and Han carries the dishes back to the kitchen, grumbling.</p>`).join('');
+  const azure = (story = `<h1>Chapter 1</h1><div class="prose">${told}</div>`) => `<!doctype html><html lang="en"><head><title>Chapter 1 — My Wife Is an Elf</title></head><body>
+<main><div class="crumbs"><span><span>My Wife Is an Elf —</span></span> Chapter 1</div>
+<div>${story}</div>
+<div><div><h2>You may also like</h2></div><ul><li><span></span><div><span>Tuna's Witch Workshop</span><span>Action</span></div></li></ul></div>
+<div><h3>What did you think of this chapter?</h3><p>6 reactions</p><p>Rate this chapter</p></div>
+<div><h4>Auto-Scroll</h4><p>Speed</p><p>240 wpm</p><p>Pitch1</p><p>Vol100</p><p>Speed1×</p><p>Continue from where you left off?</p><p>Browse this novel</p><p>Page 1 of 1</p></div>
+</main></body></html>`;
+  const at = (url, html) => async () => ({ url, type: 'text/html', blob: new Blob([html]), rendered: false });
+  const CH = 'https://azurechronicles.com/novel/my-wife-is-an-elf/chapter-1/';
+
+  await t('Azure Chronicles: a chapter is read as the box after its heading -- not "You may also like", the ratings or the player ("Speed1×") after it', async () => {
+    const read = await web.readPage({ url: CH, text: 'Chapter 1' }, 0, { fetchPage: at(CH, azure()) });
+    assert.match(read.chapter.html, /The 1th paragraph/);
+    assert.match(read.chapter.html, /The 20th paragraph/);
+    for (const theirs of [/You may also like/, /Rate this chapter/, /Speed1×/, /Pitch1/, /Browse this novel/, /Tuna's Witch Workshop/, /reactions/]) {
+      assert.doesNotMatch(read.chapter.html, theirs);
+    }
+    // www., too.
+    const www = await web.readPage({ url: 'https://www.azurechronicles.com/x/1', text: 'Chapter 1' }, 0, { fetchPage: at('https://www.azurechronicles.com/x/1', azure()) });
+    assert.doesNotMatch(www.chapter.html, /Speed1×/);
+  });
+
+  await t('Azure Chronicles laid out otherwise is read as before; the same page on any other site, as it always was', async () => {
+    // No box of paragraphs after the heading: the page read as before, and its chapter still there.
+    const changed = await web.readPage({ url: CH, text: 'Chapter 1' }, 0, { fetchPage: at(CH, azure(`<h1>Chapter 1</h1><section><ul><li>x</li></ul></section><div class="prose">${told}</div>`)) });
+    assert.match(changed.chapter.html, /The 20th paragraph/);
+    assert.equal(web.azureStory(new DOMParser().parseFromString(azure(`<h1>Chapter 1</h1><div><p>Too</p><p>short</p></div>`), 'text/html'), CH), null);
+    // Elsewhere, the page read as it always was: the rule is this site's.
+    const other = 'https://other.example/novel/my-wife/chapter-1/';
+    const read = await web.readPage({ url: other, text: 'Chapter 1' }, 0, { fetchPage: at(other, azure()) });
+    assert.match(read.chapter.html, /Speed1×/, 'another site\'s page was read differently');
+    assert.equal(web.azureStory(new DOMParser().parseFromString(azure(), 'text/html'), other), null);
+    assert.equal(web.azureStory(new DOMParser().parseFromString(azure(), 'text/html'), 'https://azurechronicles.com.evil.example/x'), null);
+  });
+
+  await t('Azure Chronicles: "Chapter 160 6d ago" on its list is named "Chapter 160"; a name elsewhere is left as it was', async () => {
+    assert.equal(web.azureName(CH, 'Chapter 160 6d ago'), 'Chapter 160');
+    assert.equal(web.azureName(CH, 'Chapter 165 1d ago'), 'Chapter 165');
+    assert.equal(web.azureName(CH, 'Chapter 12 3h ago'), 'Chapter 12');
+    assert.equal(web.azureName(CH, 'Chapter 9 2mo ago'), 'Chapter 9');
+    assert.equal(web.azureName(CH, 'Chapter 1'), 'Chapter 1');
+    assert.equal(web.azureName(CH, 'The Day 6d Ago'), 'The Day 6d Ago', 'a title of its own (capitalised Ago) kept');
+    assert.equal(web.azureName('https://other.example/x', 'Chapter 160 6d ago'), 'Chapter 160 6d ago');
+    // Read from its contents page: the names as the list shows them, without when.
+    const list = 'https://azurechronicles.com/novel/my-wife-is-an-elf/';
+    const rows = Array.from({ length: 6 }, (_, i) => `<li><a href="/novel/my-wife-is-an-elf/chapter-${i + 1}/"><span>Chapter ${i + 1}</span><span>${6 - i}d ago</span></a></li>`).join('');
+    const found = await web.findLinks([list], {
+      fetchPage: async (url) => ({ url, status: 200, type: 'text/html', blob: new Blob([`<html><body><h1>My Wife Is an Elf</h1><ul>${rows}</ul></body></html>`], { type: 'text/html' }) }),
+      listGap: 0,
+    });
+    const chapters = found.links.filter((l) => /chapter-\d+\/$/.test(l.url));
+    assert.deepEqual(chapters.map((l) => l.text), Array.from({ length: 6 }, (_, i) => `Chapter ${i + 1}`));
+  });
+}
+
 /* ── Pause & keep ─────────────────────────────────────────────────────── */
 
 await t('a download paused by hand keeps the chapters under way and leaves the rest', async () => {

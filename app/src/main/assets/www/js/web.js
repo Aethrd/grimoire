@@ -165,6 +165,46 @@ export function stillBroken(url, pageText, storyText) {
   return drawnInBrowser(url) && INOVEL_BROKEN.test(tidy(pageText)) && tidy(storyText).length < INOVEL_CHAPTER_MIN;
 }
 
+/* ── Azure Chronicles: the chapter, not its page ─────────────────────────
+ *
+ * azurechronicles.com puts the whole of a chapter's page in one main block:
+ * the series' name, the chapter's heading, the chapter -- and after it "You
+ * may also like", the ratings, the reading settings and the reading-aloud
+ * player ("Speed 1×"). Read as the story (findStory takes a page's main block
+ * whole), every chapter kept all of that after its last line. The chapter
+ * itself is the box straight after the heading, nothing in it but its
+ * paragraphs: that is taken. A page not laid out so is read as before -- a
+ * new look on the site does not stop its downloads. And the site's contents
+ * list puts when each came out on the end of its name, short -- "Chapter 160
+ * 6d ago" -- which is taken off. This site only: every other is read as it was.
+ */
+const AZURE_HOST = /(^|\.)azurechronicles\.com$/i;
+// As the list writes it, small: "6d ago". A title's own "6d Ago" is kept.
+const AZURE_WHEN = /\s+\d+\s*(?:s|m|h|d|w|mo|y)\s+ago\s*$/;
+const onAzure = (url) => {
+  try { return AZURE_HOST.test(new URL(url).hostname); } catch { return false; }
+};
+/** The chapter on one of its pages: the box after the heading, of paragraphs only. Null where it is not laid out so. */
+export function azureStory(doc, url) {
+  if (!onAzure(url)) return null;
+  for (const heading of doc.querySelectorAll('h1')) {
+    const box = heading.nextElementSibling;
+    if (!box || !/^(?:div|section|article)$/i.test(box.tagName)) continue;
+    const all = tidy(box.textContent);
+    const told = [...box.children].filter((child) => child.tagName === 'P');
+    const inThem = told.reduce((sum, p) => sum + tidy(p.textContent).length, 0);
+    // A chapter: paragraphs, and almost all of its words in them -- not a list, a menu or a player.
+    if (told.length >= 3 && all.length >= 200 && inThem >= 0.9 * all.length && !box.querySelector('ul, ol, button, input, select, audio')) return box;
+  }
+  return null;
+}
+/** A chapter's name on the site's list, without when it came out ("6d ago"). */
+export function azureName(url, text) {
+  if (!onAzure(url)) return text;
+  const name = String(text || '').replace(AZURE_WHEN, '').trim();
+  return name || text;
+}
+
 /* ── pages built by script ────────────────────────────────────────────
  *
  * Some sites send an empty frame and build the page in the browser: the
@@ -490,7 +530,7 @@ export function pickSite(url) {
         try { answer = JSON.parse(payload || '{}'); } catch { /* nothing picked */ }
         const links = (Array.isArray(answer.links) ? answer.links : [])
           .filter((link) => /^https?:/i.test(String(link?.url || '')))
-          .map((link) => ({ url: String(link.url).replace(/#.*$/, ''), text: withoutWhen(tidy(String(link.text || ''))) }));
+          .map((link) => ({ url: String(link.url).replace(/#.*$/, ''), text: azureName(String(link.url), withoutWhen(tidy(String(link.text || '')))) }));
         // Every chapter the page listed, picked or not: what a pick left out is told by them.
         const listed = (Array.isArray(answer.listed) ? answer.listed : []).map((text) => withoutWhen(tidy(String(text || '')))).filter(Boolean);
         resolve({ url: answer.url || url, title: tidy(String(answer.title || '')), links, listed });
@@ -2164,6 +2204,7 @@ export async function findLinks(addresses, {
   }
   // The pages of the list themselves are not chapters.
   const listed = links.filter((link) => !visited.has(link.url));
+  for (const link of listed) link.text = azureName(link.url, link.text);
   onProgress?.(1, '');
   return { links: listed, title, author, cover, failed, wordpress, newestFirstList, stoppedEarly, pagesRead, pagesTotal };
 }
@@ -2585,7 +2626,7 @@ export async function readPage(link, index, {
   const heading = postTitle || tidy(titleOf(doc, ''));
   // A chapter a site splits across pages: "下一页" to the rest of it.
   let further = nextPageOf(doc, page.url);
-  const story = (wordpress && wordPressStory(doc)) || findStory(doc);
+  const story = (wordpress && wordPressStory(doc)) || azureStory(doc, page.url || link.url) || findStory(doc);
   stripPageLinks(story);
   // iNovelTranslation's "This chapter is broken" with no chapter beside it: its words not come yet.
   if (drawnInBrowser(link.url)) {
@@ -2663,7 +2704,7 @@ export async function readPage(link, index, {
     }
     const nextDoc = parseHtml(decodePage(await bytesOf(next.blob), next.type));
     const then = nextPageOf(nextDoc, next.url);
-    const rest = (isWordPress(nextDoc) && wordPressStory(nextDoc)) || findStory(nextDoc);
+    const rest = (isWordPress(nextDoc) && wordPressStory(nextDoc)) || azureStory(nextDoc, next.url || further) || findStory(nextDoc);
     stripPageLinks(rest);
     // The chapter's heading, repeated on each page, said once.
     const repeat = rest.querySelector('h1, h2, h3');
