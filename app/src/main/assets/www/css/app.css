@@ -723,6 +723,9 @@ body[data-mode="paged"] .page-flow figure.grimoire-cover {
    behind both. */
 [data-mode="scroll"] .scrub-thumb,
 .scrub-rail.dragging .scrub-thumb { transition: none; }
+/* Held (pressed and kept still, app.js): wider, so it is plain the handle is
+   taken before anything moves -- the bubble says where in the book. */
+[data-mode="scroll"] .scrub-rail.dragging .scrub-thumb { width: 10px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent); }
 .scrub-bubble { position: absolute; right: 30px; padding: 4px 8px;
                 border-radius: var(--radius-sm); background: var(--accent);
                 color: var(--on-accent); font-size: 11px; white-space: nowrap; }

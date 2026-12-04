@@ -10678,20 +10678,35 @@ function wireReader() {
    * rail lets the touch through to the text). The rail runs down the edge a
    * right thumb reads by, and a swipe to read on that began on it went to
    * wherever the finger was -- which, with five chapters in the window, was
-   * chapters on. And the handle only once the finger has rested on it a
-   * moment: a swipe that moves at once is reading, and moves the text by as
-   * far as the finger goes, as a swipe anywhere else does. */
+   * chapters on. And the handle only when held: pressed and kept still until
+   * it shows it is held (it widens, and the bubble says where in the book).
+   * Any swipe before that is reading, and moves the text by as far as the
+   * finger goes, as a swipe anywhere else does. It was taken by a finger that
+   * had rested on it 180ms before moving -- and a thumb put down to read and
+   * then swiped rests about that long: measured, a swipe up 250px from it
+   * threw the text back 10,000px (the handle drags the other way to reading,
+   * a chapter or two at a stroke). Held now only after HOLD_MS still. */
   const DRAG = 10;
-  const HOLD_MS = 180;
+  const HOLD_MS = 450;
   let railFrom = null;
   let railOn = false;
   rail.addEventListener('touchstart', (e) => {
     const scrolling = reader.state.mode === 'scroll';
+    clearTimeout(railFrom?.hold);
     railFrom = {
       x: e.touches[0].clientX, y: e.touches[0].clientY, at: Date.now(), last: e.touches[0].clientY,
-      handle: scrolling, fraction: scrolling ? reader.scrollFraction() : 0, swiping: false,
+      handle: scrolling, fraction: scrolling ? reader.scrollFraction() : 0, swiping: false, moved: false, hold: 0,
     };
     railOn = false;
+    if (scrolling) {
+      const from = railFrom;
+      // Held: kept still that long. Shown at once, before anything moves.
+      from.hold = setTimeout(() => {
+        if (railFrom !== from || from.moved || from.swiping) return;
+        railOn = true;
+        scrub(from.y);
+      }, HOLD_MS);
+    }
   }, { passive: true });
   rail.addEventListener('touchmove', (e) => {
     const touch = e.touches[0];
@@ -10705,8 +10720,10 @@ function wireReader() {
       }
       const dy = Math.abs(touch.clientY - railFrom.y);
       const dx = Math.abs(touch.clientX - railFrom.x);
+      if (Math.max(dx, dy) >= DRAG) { railFrom.moved = true; clearTimeout(railFrom.hold); }
       if (dy < DRAG || dy < dx) return;     // not a drag along the rail, yet
-      if (railFrom.handle && Date.now() - railFrom.at < HOLD_MS) {
+      if (railFrom.handle) {
+        // Moved before it was held: reading, the whole of this touch.
         railFrom.swiping = true;
         reader.scrollTextBy(railFrom.last - touch.clientY);
         railFrom.last = touch.clientY;
@@ -10719,6 +10736,7 @@ function wireReader() {
     e.preventDefault();
   });
   const railDone = () => {
+    clearTimeout(railFrom?.hold);
     railFrom = null;
     if (!railOn) return;
     railOn = false;

@@ -957,8 +957,16 @@ t('scrolling, a swipe to read down the right edge or up from the progress bar is
   assert.match(css, /\[data-mode="scroll"\] \.scrub-thumb \{ pointer-events: auto; \}/);
   assert.match(css, /\[data-mode="scroll"\] \.scrub-thumb::after \{ content: ""; position: absolute; top: 0; bottom: 0; left: -11px; right: -11px; \}/);
   const app = read('app/src/main/assets/www/js/app.js');
-  assert.match(app, /const HOLD_MS = 180;/);
-  assert.match(app, /if \(railFrom\.handle && Date\.now\(\) - railFrom\.at < HOLD_MS\) \{\s*railFrom\.swiping = true;\s*reader\.scrollTextBy\(railFrom\.last - touch\.clientY\);/);
+  /* And the handle taken only when held still until it shows it: a right
+   * thumb put down to read rests ~200ms before it swipes, and taken after
+   * 180ms, a 250px swipe up threw the text back 10,583px (measured). Rested
+   * up to 300ms and swiped now reads, 250px; held 700ms, it is taken. */
+  assert.match(app, /const HOLD_MS = 450;/);
+  assert.match(app, /from\.hold = setTimeout\(\(\) => \{\s*if \(railFrom !== from \|\| from\.moved \|\| from\.swiping\) return;\s*railOn = true;\s*scrub\(from\.y\);\s*\}, HOLD_MS\);/);
+  assert.match(app, /if \(Math\.max\(dx, dy\) >= DRAG\) \{ railFrom\.moved = true; clearTimeout\(railFrom\.hold\); \}/);
+  assert.match(app, /if \(railFrom\.handle\) \{\s*\/\/[^\n]*\n\s*railFrom\.swiping = true;\s*reader\.scrollTextBy\(railFrom\.last - touch\.clientY\);/);
+  assert.match(app, /const railDone = \(\) => \{\s*clearTimeout\(railFrom\?\.hold\);/);
+  assert.match(css, /\[data-mode="scroll"\] \.scrub-rail\.dragging \.scrub-thumb \{ width: 10px;/);
   assert.match(app, /railFrom\.fraction \+ \(clientY - railFrom\.y\) \/ Math\.max\(1, box\.height \* \(1 - Math\.min\(0\.94, reader\.viewportRatio\(\)\)\)\)/);
   // Paged, the rail goes to the finger still: a page marker within the chapter.
   assert.match(app, /handle: scrolling, fraction: scrolling \? reader\.scrollFraction\(\) : 0, swiping: false,/);
