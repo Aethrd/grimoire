@@ -464,8 +464,19 @@ public class WebBridge {
             + "document.addEventListener('DOMContentLoaded',addStyle);"
             + "['selectstart','copy'].forEach(function(t){window.addEventListener(t,function(e){e.stopImmediatePropagation();},true);});"
             + "window.addEventListener('contextmenu',function(e){e.preventDefault();e.stopImmediatePropagation();},true);"
-            + "var SEL='a[href],[data-href],[data-url],[data-link]';"
-            + "var hrefOf=function(e){var h=e.getAttribute('href');return h!=null?h:(e.getAttribute('data-href')||e.getAttribute('data-url')||e.getAttribute('data-link')||'');};"
+            /* Novelpia (novelpia.com, not its global site): a chapter on its list is a row with no
+             * link in it -- <tr data-episode-no="..."> opened by the page's script -- so nothing on
+             * the list could be held or tapped to pick. There a row is taken as the link to its
+             * chapter, /viewer/<its number>, named by its title (<b>), without "무료"/"유료" before it.
+             * Every other site as before. */
+            + "var NP=/(^|\\.)novelpia\\.com$/i.test(location.hostname)&&!/^global\\./i.test(location.hostname);"
+            + "var NP_ROW='tr[data-episode-no]';"
+            + "var SEL='a[href],[data-href],[data-url],[data-link]'+(NP?','+NP_ROW:'');"
+            + "var hrefOf=function(e){var h=e.getAttribute('href');if(h!=null)return h;if(NP&&e.matches&&e.matches(NP_ROW))return '/viewer/'+encodeURIComponent(e.getAttribute('data-episode-no')||'');return e.getAttribute('data-href')||e.getAttribute('data-url')||e.getAttribute('data-link')||'';};"
+            /* What a finger on e picks: the link it is in -- on Novelpia, the chapter's row, even
+             * where something in the row is a link of its own. */
+            + "p.sel=SEL;p.hrefOf=hrefOf;"
+            + "var pickOf=function(e){if(!e||!e.closest)return null;var a=e.closest(SEL);if(NP){var r=e.closest(NP_ROW);if(r&&(!a||a===r||r.contains(a)))return r;}return a;};"
             + "var all=function(){return Array.prototype.slice.call(document.querySelectorAll(SEL)).filter(chapterish);};"
             + "var MORE=/^\\s*([+▼▽∨⌄]|(이전|다음)?\\s*(회차|목록)?\\s*(더\\s*보기|펼치기|펼쳐보기|전체\\s*보기|모두\\s*보기)|전체|show\\s*(more|all)|load\\s*more|view\\s*all|see\\s*all|more|expand|all\\s*chapters)\\s*[▼▽+…]*\\s*$/i;"
             + "var chapterish=function(a){var h=hrefOf(a);if(!h||/^\\s*(#|javascript:)/i.test(h))return false;try{var u=new URL(h,location.href);if(!/^https?:$/.test(u.protocol))return false;if(u.origin+u.pathname+u.search===location.origin+location.pathname+location.search)return false;}catch(x){return false;}var t=(a.textContent||'').replace(/\\s+/g,' ');return !MORE.test(t)&&!pager(t,h);};"
@@ -492,7 +503,7 @@ public class WebBridge {
             + "var cache=null;var mark=function(x,y){var l=cache||all(),i=l.indexOf(x),j=l.indexOf(y);if((i<0||j<0)&&cache){cache=all();l=cache;i=l.indexOf(x);j=l.indexOf(y);}if(i<0||j<0)return;if(i>j){var t=i;i=j;j=t;}l.forEach(function(a,k){var on=k>=i&&k<=j;if(a.classList.contains('__gPicked')!==on)a.classList.toggle('__gPicked',on);});count();};"
             + "var cover=null;"
             + "var under=function(x,y){if(cover)cover.style.pointerEvents='none';var e=document.elementFromPoint(x,y);if(cover)cover.style.pointerEvents='';return e;};"
-            + "var linkAt=function(x,y,exact){var w=window.innerWidth,xs=exact?[x]:[x,w*.25,w*.5,w*.75],found=null;if(cover)cover.style.pointerEvents='none';try{for(var i=0;i<xs.length&&!found;i++){var e=document.elementFromPoint(xs[i],y),a=e&&e.closest?e.closest(SEL):null;if(a&&chapterish(a))found=a;}}finally{if(cover)cover.style.pointerEvents='';}return found;};"
+            + "var linkAt=function(x,y,exact){var w=window.innerWidth,xs=exact?[x]:[x,w*.25,w*.5,w*.75],found=null;if(cover)cover.style.pointerEvents='none';try{for(var i=0;i<xs.length&&!found;i++){var e=document.elementFromPoint(xs[i],y),a=pickOf(e);if(a&&chapterish(a))found=a;}}finally{if(cover)cover.style.pointerEvents='';}return found;};"
             + "var itemOf=function(e){if(!e||!e.closest)return null;var it=e.closest('li,button,[role=\"button\"],[role=\"listitem\"],[role=\"option\"],[onclick],[tabindex]');if(!it&&getComputedStyle(e).cursor==='pointer')it=e;return it&&!it.closest(SEL)&&/\\S/.test(it.textContent||'')?it:null;};"
             + "var addressless=function(x,y){return !!itemOf(under(x,y));};"
             + "var LK='__gPickLearn';var lget=function(){try{return JSON.parse(sessionStorage.getItem(LK)||'null')||{taps:[]};}catch(x){return{taps:[]};}};var lset=function(v){try{sessionStorage.setItem(LK,JSON.stringify(v));}catch(x){}};var say=function(m){var d=document.getElementById('__gPickSay');if(!d){d=document.createElement('div');d.id='__gPickSay';d.style.cssText='position:fixed;left:12px;right:12px;bottom:12px;z-index:2147483647;padding:10px 12px;border-radius:10px;background:#2a2430;color:#f1ecf4;font:14px/1.4 sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.4)';(document.body||document.documentElement).appendChild(d);}d.textContent=m;clearTimeout(say.t);say.t=setTimeout(function(){d.remove();},7000);};var placeOf=function(it){var par=it.parentElement;if(!par)return null;var sib=Array.prototype.filter.call(par.children,function(c){return c.tagName===it.tagName;});return{i:sib.indexOf(it),texts:sib.map(function(c){return(c.textContent||'').replace(/\\s+/g,' ').trim().slice(0,120);})};};var learn=function(){var l=lget();if(l.taps.length<2)return l;var a=l.taps[0],b=l.taps[1];l.made=null;var A=a.url.split(/(\\d+)/),B=b.url.split(/(\\d+)/),at=-1;if(A.length===B.length){for(var k=0;k<A.length;k++){if(A[k]===B[k])continue;if(k%2===1&&at<0){at=k;continue;}at=-2;break;}}var num=function(t){var m=/^\\s*(\\d+)/.exec(t||'');return m?Number(m[1]):null;};var na=num(a.texts[a.i]),nb=num(b.texts[b.i]),by=na!=null&&nb!=null&&na!==nb;var ia=by?na:a.i,ib=by?nb:b.i;if(at<0||ia===ib){l.why=a.url===b.url?'same':'pattern';return l;}var step=(Number(B[at])-Number(A[at]))/(ib-ia);if(step!==Math.round(step)||!step){l.why='pattern';return l;}var named=function(k){if(!by)return a.texts[k]||b.texts[k]||String(k+1);var all=a.texts.concat(b.texts);for(var j=0;j<all.length;j++)if(num(all[j])===k)return all[j];return String(k);};var lo=Math.min(ia,ib),hi=Math.max(ia,ib),out=[];for(var i=lo;i<=hi&&out.length<5000;i++){var C=A.slice();C[at]=String(Number(A[at])+(i-ia)*step);out.push({url:C.join(''),text:named(i)});}l.made=out;l.why='';return l;};var noted=function(url){var l=lget(),w=l.wait;if(!w)return;l.wait=null;if(url===w.from){lset(l);say('That chapter was the one open already. Open another from the list first, then tap the one you wanted.');return;}l.taps=(l.taps.length>=2?[]:l.taps).concat([{i:w.i,texts:w.texts,url:url}]);lset(l);if(l.taps.length===1){say('First: '+(w.texts[w.i]||'')+'. Now open the list again and tap the last chapter you want.');return;}l=learn();lset(l);if(l.made)say(l.made.length+' chapters, '+l.made[0].text+' to '+l.made[l.made.length-1].text+'. Use selected to take them.');else say(l.why==='same'?'The address stays the same from chapter to chapter: this reader gives its chapters no addresses to take.':'Their addresses do not count along with the list, so the ones between cannot be worked out. Tap the first again to start over.');};var watchFrom=function(from){var t0=Date.now(),iv=setInterval(function(){if(location.href!==from){clearInterval(iv);setTimeout(function(){noted(location.href);},300);}else if(Date.now()-t0>6000){clearInterval(iv);noted(from);}},150);};(function(){var l=lget();if(l.wait&&Date.now()-l.wait.at<15000){if(location.href!==l.wait.from)setTimeout(function(){noted(location.href);},300);else watchFrom(l.wait.from);}})();"
@@ -525,7 +536,7 @@ public class WebBridge {
             + "p.dragTo=function(x,y){if(!drag)return;var c=toPage(x,y);fx=c.x;fy=c.y;follow();};"
             + "p.release=function(){var was=drag&&quiet&&!moved,a=p.from;end();if(was&&a)tap(a);};"
             + "p.cancelHold=function(){drag=false;stopRoll();cache=null;};"
-            + "p.nameOf=function(a){var out='',last=null,w=document.createTreeWalker(a,4);for(var n=w.nextNode();n;n=w.nextNode()){var t=n.nodeValue||'';if(!t.trim()||(n.parentElement&&n.parentElement.closest('script,style')))continue;if(last&&n.parentElement!==last&&/[\\p{L}\\p{N}]$/u.test(out)&&/^[\\p{L}\\p{N}]/u.test(t))out+=' ';out+=t;last=n.parentElement;}return out.replace(/\\s+/g,' ').trim();};"
+            + "p.nameOf=function(a){if(NP&&a.matches&&a.matches(NP_ROW)){var b=a.querySelector('b');if(b&&/\\S/.test(b.textContent||''))return b.textContent.replace(/\\s+/g,' ').trim().replace(/^(무료|유료|대여|소장)\\s*/,'');}var out='',last=null,w=document.createTreeWalker(a,4);for(var n=w.nextNode();n;n=w.nextNode()){var t=n.nodeValue||'';if(!t.trim()||(n.parentElement&&n.parentElement.closest('script,style')))continue;if(last&&n.parentElement!==last&&/[\\p{L}\\p{N}]$/u.test(out)&&/^[\\p{L}\\p{N}]/u.test(t))out+=' ';out+=t;last=n.parentElement;}return out.replace(/\\s+/g,' ').trim();};"
             + "p.listed=function(){return all().slice(0,5000).map(function(a){return p.nameOf(a).slice(0,140);});};"
             + "var HOLD=380,SLOP=10;"
             + "var sx=0,sy=0,ly=0,lt=0,v=0,swiping=false,held=null,sbox=null,glide=0,down=false;"
@@ -548,7 +559,7 @@ public class WebBridge {
             + "var onUp=function(){down=false;clearTimeout(held);"
             + "if(drag){end();return;}"
             + "if(swiping){if(sbox&&Date.now()-lt<100&&Math.abs(v)>0.1){var b=sbox,last=Date.now();var step=function(){var now=Date.now(),dt=now-last;scrollIn(b,v*dt);last=now;v*=Math.pow(0.9975,dt);glide=Math.abs(v)>0.02?requestAnimationFrame(step):0;};glide=requestAnimationFrame(step);}return;}"
-            + "var el=under(sx,sy),a=el&&el.closest?el.closest(SEL):null;"
+            + "var el=under(sx,sy),a=pickOf(el);"
             + "if(a&&chapterish(a)){tap(a);return;}"
             + "if(el){var it=el.closest('a,button,input,select,label,summary,[role=\"button\"],[onclick],li')||el;if(it.focus)try{it.focus();}catch(x){}it.click();}};"
             + "var onCancel=function(){down=false;clearTimeout(held);if(drag)end();};"
@@ -559,7 +570,7 @@ public class WebBridge {
             + "if(document.body)place();else document.addEventListener('DOMContentLoaded',place);"
             + "if(document.readyState!=='loading')setTimeout(restore,0);else document.addEventListener('DOMContentLoaded',function(){setTimeout(restore,0);});"
             + "setInterval(function(){if(!restored)restore();if(p.mode==='pick'&&document.body&&!down){if(!cover)place();else if(!cover.isConnected)document.body.appendChild(cover);}},1000);"
-            + "window.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest(SEL):null;"
+            + "window.addEventListener('click',function(e){var a=pickOf(e.target);"
             + "if(!a){var it=itemOf(e.target),pl=it&&placeOf(it);if(pl&&pl.texts.length>2){var l=lget();l.wait={i:pl.i,texts:pl.texts,from:location.href,at:Date.now()};lset(l);watchFrom(location.href);}return;}"
             + "if(p.mode!=='pick'||!chapterish(a))return;e.preventDefault();e.stopImmediatePropagation();if(Date.now()-p.at<400)return;tap(a);},true);})();";
 
@@ -585,10 +596,11 @@ public class WebBridge {
     private static final String PICKED = "(function(){try{var out=[],seen={},s=window.getSelection();"
             // Picked on more than one page: every page's, as kept (see __gPickKept).
             + "try{var k=JSON.parse(sessionStorage.getItem('__gPickKept')||'null');if(k&&k.order&&k.order.length){k.order.forEach(function(key){(k.pages[key]||[]).forEach(function(m){if(!seen[m.url]){seen[m.url]=1;out.push(m);}});});if(out.length)return JSON.stringify(out);}}catch(x){}"
-            + "var as=document.querySelectorAll('a[href],[data-href],[data-url],[data-link]'),marked=document.querySelectorAll('.__gPicked').length>0;"
+            // What the picker takes for a link, as it takes it (Novelpia's rows too), where it is there.
+            + "var g=window.__gPick,as=document.querySelectorAll(g&&g.sel||'a[href],[data-href],[data-url],[data-link]'),marked=document.querySelectorAll('.__gPicked').length>0;"
             + "if(!marked){try{var l=JSON.parse(sessionStorage.getItem('__gPickLearn')||'null');if(l&&l.made&&l.made.length)return JSON.stringify(l.made);}catch(x){}}"
             + "for(var i=0;i<as.length;i++){var a=as[i],u='';"
-            + "try{u=new URL(a.getAttribute('href')!=null?a.getAttribute('href'):(a.getAttribute('data-href')||a.getAttribute('data-url')||a.getAttribute('data-link')||''),location.href).href;}catch(x){continue;}"
+            + "try{u=new URL(g&&g.hrefOf?g.hrefOf(a):(a.getAttribute('href')!=null?a.getAttribute('href'):(a.getAttribute('data-href')||a.getAttribute('data-url')||a.getAttribute('data-link')||'')),location.href).href;}catch(x){continue;}"
             + "if(!/^https?:/i.test(u)||seen[u])continue;var hit=false;"
             + "if(marked)hit=a.classList.contains('__gPicked');"
             + "else if(s)for(var r=0;r<s.rangeCount&&!hit;r++)hit=s.getRangeAt(r).intersectsNode(a);"

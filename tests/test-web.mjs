@@ -3438,6 +3438,62 @@ ${Array.from({ length: 10 }, (_, i) => `<li><a href="https://k.example/b/ep-${41
   for (const each of [w, w2, w3, rw, counted, still, odd]) each.close();
 });
 
+await t('picked by hand on Novelpia: its chapter rows (no links in them) are picked as /viewer/<number>, named by their titles; elsewhere such rows are as before', async () => {
+  const { JSDOM } = await import('jsdom');
+  const java = read('app/src/main/java/com/grimoire/ereader/WebBridge.java');
+  const script = (name) => {
+    const at = java.indexOf(`String ${name} = `);
+    const end = java.indexOf(';\n', java.indexOf('})()', at));
+    return [...java.slice(at, end).split('\n').filter((l) => /^\s*(\+ |(private static final )?String )/.test(l)).join('\n')
+      .matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`)).join('');
+  };
+  // As its list is drawn (2026): a row per chapter, opened by the page's script, a comments link inside.
+  const rows = Array.from({ length: 8 }, (_, i) => `<tr data-episode-no="${900100 + i * 37}" onclick="location='/viewer/${900100 + i * 37}'"><td><span>무료</span><b>${i % 2 ? '유료' : '무료'} EP.${i + 1} 그날의 이야기</b><span>24.11.${10 + i}</span> <a href="javascript:void(0)">댓글</a></td></tr>`).join('');
+  const make = (url) => {
+    const dom = new JSDOM(`<html><body><h1>소설</h1><table id="episode_list">${rows}</table></body></html>`, { runScripts: 'outside-only', url });
+    const w = dom.window;
+    w.requestAnimationFrame = (fn) => setTimeout(() => fn(Date.now()), 16);
+    w.cancelAnimationFrame = (id) => clearTimeout(id);
+    w.eval(script('PICKABLE'));
+    return w;
+  };
+  const w = make('https://novelpia.com/novel/123');
+  const cells = w.document.querySelectorAll('#episode_list b');
+  let over = cells[1];
+  w.document.elementFromPoint = () => over;
+  assert.equal(w.__gPick.holdAt(50, 200), true, 'a row was not taken hold of');
+  over = cells[4];
+  w.__gPick.dragTo(50, 400);
+  w.__gPick.release();
+  const picked = JSON.parse(w.eval(script('PICKED')));
+  assert.deepEqual(picked.map((l) => l.url), [1, 2, 3, 4].map((i) => `https://novelpia.com/viewer/${900100 + i * 37}`));
+  assert.deepEqual(picked.map((l) => l.text), [2, 3, 4, 5].map((n) => `EP.${n} 그날의 이야기`));
+  // Tapped, not followed: the first and the last, and those between (a moment after the drag, as a hand is).
+  await new Promise((r) => setTimeout(r, 450));
+  const row = (i) => w.document.querySelectorAll('#episode_list tr')[i];
+  const tap = (e) => e.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.equal(tap(row(5).querySelector('b')), false, 'the row was followed');
+  tap(row(7).querySelector('span'));
+  assert.ok([5, 6, 7].every((i) => row(i).classList.contains('__gPicked')));
+  // The comments link in a row is the row's: the row is what is picked.
+  over = row(3).querySelector('a');
+  assert.equal(w.__gPick.holdAt(50, 300), true);
+  w.__gPick.release();
+  // Every chapter the list shows, by its title.
+  assert.equal(w.__gPick.listed().length, 8);
+  assert.equal(w.__gPick.listed()[0], 'EP.1 그날의 이야기');
+
+  // Its global site, and any other: the rows are not links -- as before.
+  for (const url of ['https://global.novelpia.com/novel/123', 'https://other.example/novel/123']) {
+    const o = make(url);
+    o.document.elementFromPoint = () => o.document.querySelectorAll('#episode_list b')[1];
+    assert.notEqual(o.__gPick.holdAt(50, 200), true, `${url}: a row was taken for a link`);
+    assert.equal(o.__gPick.listed().length, 0);
+    o.close();
+  }
+  w.close();   // its once-a-second watch would keep the run from ending
+});
+
 await t("a book is named by what its page agrees on, never by the site's own name", () => {
   const doc = (html) => new DOMParser().parseFromString(html, 'text/html');
 const cases = [
