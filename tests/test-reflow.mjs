@@ -346,6 +346,48 @@ await (async () => {
     assert.equal(reader.state.chapterIndex, 1);
     assert.equal(reader.state.page, 5, `it reopened on page ${reader.state.page}`);
   });
+
+  await t('a book of pictures with a heading in the chapter reopens where it was left', async () => {
+    /* The page was looked at only for a chapter with no text at all: a
+     * heading -- "Episode 2" -- and the book reopened at the chapter's first
+     * picture, which was then saved as the place. */
+    const chapters = await store.byIndex('chapters', 'bookId', book.id);
+    const second = chapters.find((c) => c.index === 1);
+    await store.put('chapters', { ...second, html: `<h2>Episode 2</h2>${second.html}` });
+    await store.put('positions', { bookId: book.id, chapterIndex: 1, anchor: 0, page: 5, updatedAt: Date.now() });
+
+    await reader.open(book.id);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(reader.state.chapterIndex, 1);
+    assert.equal(reader.state.page, 5, `it reopened on page ${reader.state.page}`);
+  });
+
+  await t('a picture kept that cannot be measured falls back to the page, and saving goes on after', async () => {
+    await store.put('positions', {
+      bookId: book.id, chapterIndex: 1, anchor: 0, page: 4, updatedAt: Date.now(),
+      picture: { picture: 3, within: 0.5 },
+    });
+    await reader.open(book.id);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(reader.state.page, 4, `it reopened on page ${reader.state.page}`);
+
+    // The hold kept while the picture is gone back to is let go: the next page is saved.
+    reader.state.pageCount = 8;
+    reader.goToPage(6);
+    await reader.pauseSession();
+    const saved = await store.get('positions', book.id);
+    assert.equal(saved.page, 6, `it saved page ${saved.page}`);
+  });
+
+  await t('a picture kept that is no number is no place', async () => {
+    await store.put('positions', {
+      bookId: book.id, chapterIndex: 1, anchor: 0, page: 2, updatedAt: Date.now(),
+      picture: { picture: 'x', within: null },
+    });
+    await reader.open(book.id);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(reader.state.page, 2);
+  });
 })();
 
 await (async () => {
@@ -398,7 +440,7 @@ await (async () => {
 
   await t('a picture fills the width of the screen, not the width of the text', () => {
     // The text's side margins framed every picture in empty page.
-    assert.match(css, /\.page-flow \.pic \{[^}]*margin: [^;]*calc\(-1 \* var\(--read-margin\)\)/);
+    assert.match(css, /\.page-flow \.pic \{[^}]*margin: \.5em calc\(-1 \* var\(--read-margin-r\)\) \.5em calc\(-1 \* var\(--read-margin-l\)\);/);
     // And Fit screen is sized from the picture's own shape, so it fills the
     // page whichever way it runs out of room first.
     assert.match(css, /\[data-images="screen"\] \.page-flow img \{[^}]*width: min\(100%, calc\(var\(--page-h, 88vh\) \* var\(--ar/);
@@ -834,5 +876,157 @@ await (async () => {
     assert.ok(viewport.scrollTop % 800 !== 0);
   });
 })();
+
+await (async () => {
+  /* A webtoon opens as it was drawn, and leaves no trace on the settings. */
+  const store = await import(new URL('../app/src/main/assets/www/js/store.js', import.meta.url).href);
+  const reader = await import(
+    `${new URL('../app/src/main/assets/www/js/reader.js', import.meta.url).href}?strips`);
+  // Node's own Blob: the fake IndexedDB keeps it, where jsdom's comes back empty.
+  const { Blob: NodeBlob } = await import('node:buffer');
+  const gif = (w, h) => new NodeBlob([new Uint8Array([...Buffer.from('GIF89a'), w & 255, w >> 8, h & 255, h >> 8, 0, 0])], { type: 'image/gif' });
+  const make = async (title, shapes) => {
+    const id = await store.add('books', { title, fingerprint: title, addedAt: 1 });
+    await store.put('chapters', { bookId: id, index: 0, title: 'One',
+      html: shapes.map((_, n) => `<figure><img data-img="p${n}"></figure>`).join('') || '<p>x</p>', words: 0 });
+    for (const [n, [w, h]] of shapes.entries()) await store.put('images', { bookId: id, href: `p${n}`, blob: gif(w, h), order: n });
+    return id;
+  };
+
+  await t('a book of long strips is read scrolling at the width, and put back on leaving', async () => {
+    // Each kind as it begins: the tests before this one chose scrolling with picture books open.
+    await store.saveSettings({ readingMode: 'paged', pictureMode: 'paged', stripMode: 'scroll', imageFit: 'screen' });
+    reader.init({ onChange() {} });
+    const strips = await make('Webtoon', [[690, 5000], [690, 6200], [690, 4800]]);
+    const comic = await make('Comic', [[800, 1200], [800, 1200], [690, 5000]]);
+    // Long pictures, but more words than pictures: a novel, left alone.
+    const novel = await make('Novel', [[690, 5000], [690, 6200], [690, 4800]]);
+    await store.put('chapters', { bookId: novel, index: 1, title: 'Two', html: '<p>他慢慢地走回了家，没有说一句话。</p>', words: 0 });
+
+    await reader.open(strips);
+    assert.equal(reader.state.mode, 'scroll');
+    assert.equal(window.document.body.dataset.images, 'width');
+    assert.equal(window.document.body.dataset.mode, 'scroll');
+    // Nothing saved.
+    const settings = await store.settings();
+    assert.equal(settings.readingMode, 'paged');
+    assert.equal(settings.imageFit, 'screen');
+
+    await reader.releaseStrips();
+    assert.equal(reader.state.mode, 'paged');
+    assert.equal(window.document.body.dataset.images, 'screen');
+    assert.equal(window.document.body.dataset.imagesHeld, undefined);
+
+    // One strip among pages: a picture book, in the mode for picture books.
+    await reader.open(comic);
+    assert.equal(reader.state.kind, 'pictures');
+    assert.equal(reader.state.mode, 'paged');
+    assert.equal(window.document.body.dataset.images, 'screen');
+
+    await reader.open(novel);
+    assert.equal(reader.state.kind, 'text');
+    assert.equal(reader.state.mode, 'paged');
+    assert.equal(window.document.body.dataset.images, 'screen');
+
+    // Chosen by hand in a book of strips: kept for strips -- the next one opens in it -- and text left as it was.
+    await reader.open(strips);
+    await reader.setMode('paged');
+    assert.equal((await store.settings()).stripMode, 'paged');
+    assert.equal((await store.settings()).readingMode, 'paged');
+    await reader.releaseStrips();
+    await reader.open(strips);
+    assert.equal(reader.state.mode, 'paged', 'strips did not open in the mode chosen for them');
+    assert.equal(window.document.body.dataset.images, 'width', 'still at the width');
+    await reader.setMode('scroll');
+    assert.equal((await store.settings()).stripMode, 'scroll');
+    assert.equal((await store.settings()).readingMode, 'paged', 'a choice for strips changed the mode for text');
+    // Text and picture books are as they were.
+    await reader.releaseStrips();
+    assert.equal(reader.state.mode, 'paged');
+    await reader.open(novel);
+    assert.equal(reader.state.mode, 'paged');
+    await reader.open(comic);
+    assert.equal(reader.state.mode, 'paged');
+    // Text chosen to scroll: the next book of text scrolls, the strips and pictures do not follow.
+    await reader.open(novel);
+    await reader.setMode('scroll');
+    assert.equal((await store.settings()).readingMode, 'scroll');
+    await reader.open(comic);
+    assert.equal(reader.state.mode, 'paged');
+    await reader.open(novel);
+    assert.equal(reader.state.mode, 'scroll');
+    await store.saveSettings({ readingMode: 'paged', pictureMode: 'paged', stripMode: 'scroll' });
+  });
+})();
+
+await (async () => {
+  /* Opened to look at a problem (a finding of Check for problems): looked
+   * through, the book's status, place, progress and the stats are as they
+   * were. Measured in Chromium before: an unread book Reading, a finished
+   * one Reading at 8%, its saved place the problem's chapter. */
+  const store = await import(new URL('../app/src/main/assets/www/js/store.js', import.meta.url).href);
+  const reader = await import(`${new URL('../app/src/main/assets/www/js/reader.js', import.meta.url).href}?looking`);
+  const old = Date.now() - 20 * 86400000;
+  const id = await store.add('books', { title: 'Looked at', fingerprint: 'looked', addedAt: 1, percent: 1, finishedAt: old, lastReadAt: old, lastOpenedAt: old });
+  for (let c = 0; c < 4; c += 1) await store.put('chapters', { bookId: id, index: c, title: `C${c}`, html: '<p>words</p>'.repeat(40), words: 40 });
+  await store.put('positions', { bookId: id, chapterIndex: 3, anchor: 5, page: 2, updatedAt: old });
+  const events = (await store.all('events')).length;
+
+  await t('opened to look at a problem: its status, place, progress and the stats left as they were', async () => {
+    reader.init({ onChange() {} });
+    await reader.open(id, { chapter: 1, look: true });
+    assert.equal(reader.state.looking, true);
+    assert.equal(reader.state.chapterIndex, 1);
+    // Looked through: turned, gone to another chapter, held, put down.
+    reader.turn(1); reader.turn(1);
+    await reader.goTo({ chapter: 2 });
+    reader.holdPosition();
+    await reader.endSession();
+    await store.flushPosition();
+    const book = await store.get('books', id);
+    assert.equal(book.lastReadAt, old, 'marked as read');
+    assert.equal(book.lastOpenedAt, old);
+    assert.equal(book.percent, 1, 'its progress moved');
+    assert.equal(book.finishedAt, old);
+    const place = await store.get('positions', id);
+    assert.deepEqual([place.chapterIndex, place.anchor, place.page], [3, 5, 2], 'its place moved');
+    assert.equal((await store.all('events')).length, events, 'a session logged');
+  });
+
+  await t('opened as a book is, afterwards: from its own place, and read as ever', async () => {
+    await reader.open(id);
+    assert.equal(reader.state.looking, false);
+    assert.equal(reader.state.chapterIndex, 3, 'not at its own place');
+  });
+
+  await t('the way in: a finding of the check opens the book to look, and says so; one put back after a removal still looks', async () => {
+    const { readFileSync } = await import('node:fs');
+    const app = readFileSync(new URL('../app/src/main/assets/www/js/app.js', import.meta.url), 'utf8');
+    assert.match(app, /openBook\(book, \{ chapter: chapter\.index, look: true \}\);\s*toast\('Opened to look/);
+    assert.match(app, /if \(!opts\?\.look\) await store\.update\('books', book\.id, \(current\) => \(\{ \.\.\.current, lastOpenedAt: Date\.now\(\) \}\)\);/);
+    assert.match(app, /await reader\.open\(book\.id, \{ look: reader\.state\.looking \}\);/);
+    const src = readFileSync(new URL('../app/src/main/assets/www/js/reader.js', import.meta.url), 'utf8');
+    assert.match(src, /function save\(\) \{\s*\/\/[^\n]*\n\s*if \(!state\.book \|\| state\.looking \|\| holdingPlace\) return;/);
+    assert.match(src, /if \(state\.looking\) session = null;\s*else startSession\(\);/);
+  });
+})();
+
+await t('a picture book keeps its picture as its place, and the place kept in scroll is not lost to a chapter gone to', async () => {
+  /* Measured in Chromium (no layout here): a picture book's chapter with a
+   * heading reopened at its first picture; scrolled, reopened at the top; and
+   * gone to in endless scroll, half the time at the start of the chapter
+   * before, put in above while its pictures arrived. */
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../app/src/main/assets/www/js/reader.js', import.meta.url), 'utf8');
+  // Kept: the picture the screen begins at, with the chapter it is in.
+  assert.match(src, /if \(state\.pictureBook\) \{\s*const at = pictureAt\(\);\s*if \(at\) lastSaved\.picture = \{ \.\.\.at, chapterIndex: state\.chapterIndex \};/);
+  assert.match(src, /lastSaved\.picture\.chapterIndex === state\.chapterIndex\) \{\s*row\.picture = \{ picture: lastSaved\.picture\.picture, within: lastSaved\.picture\.within \};/);
+  // Nothing saved until it is gone back to -- and let go however opening ends.
+  assert.match(src, /holdingPlace = !!kept;\s*try \{\s*await loadChapter\(chapterIndex, anchor\);[\s\S]{0,120}\} finally \{\s*holdingPlace = false;\s*\}/);
+  assert.match(src, /const found = !!kept && goToPicture\(kept\);\s*\/\/[^\n]*\n\s*if \(!found && \(!chapterHasText\(\) \|\| state\.pictureBook\)\)/);
+  // A chapter's start gone to is held from there; a scroll's hold puts back what grew first.
+  assert.match(src, /if \(Math\.abs\(off\) > 1\) \{ viewport\.scrollTop \+= off; holdPlace\(\); \}/);
+  assert.match(src, /requestAnimationFrame\(\(\) => \{ holdFrame = 0; keepPlace\(\); \}\)/);
+});
 
 console.log(`\n${pass} assertions passed`);
