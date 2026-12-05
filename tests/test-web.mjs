@@ -286,7 +286,8 @@ await t('the native side fetches only web addresses, and only when asked', () =>
   // (And a cleared link's page left, which only ever stops.)
   // (And a picture fetched saying the page it is on, as a browser does -- a picture book's.)
   // (And a paused book's own pages left, to the letter, which only ever stops.)
-  assert.deepEqual(entries.sort(), ['fetch', 'fetchFrom', 'forgetSite', 'pickFromSite', 'release', 'render', 'showSite', 'stopAddress', 'stopAll', 'stopPage']);
+  // (And a form posted as a site's page posts it -- Novelpia's list -- through the same web-only download.)
+  assert.deepEqual(entries.sort(), ['fetch', 'fetchForm', 'fetchFrom', 'forgetSite', 'pickFromSite', 'release', 'render', 'showSite', 'stopAddress', 'stopAll', 'stopPage']);
   assert.equal(java.match(/if \(!scheme\.equals\("http"\) && !scheme\.equals\("https"\)\)/g).length, 3);
   // Cookies are the browser's own, kept as it keeps them: nothing of the app's own store.
   assert.ok(!/SharedPreferences|getSharedPreferences/.test(java));
@@ -1824,6 +1825,85 @@ ${body}
     });
     const chapters = found.links.filter((l) => /chapter-\d+\/$/.test(l.url));
     assert.deepEqual(chapters.map((l) => l.text), Array.from({ length: 6 }, (_, i) => `Chapter ${i + 1}`));
+  });
+}
+
+/* ── Novelpia: its list, as its page asks for it ───────────────────────── */
+
+{
+  const NOVEL = 'https://novelpia.com/novel/123';
+  const novelPage = `<!doctype html><html><head><meta property="og:title" content="노벨피아 - 웹소설로 꿈꾸는 세상! - 악역 영애의 하루"><meta property="og:image" content="https://images.novelpia.com/cover/123.jpg"></head>
+<body><a class="writer-name">한글작가</a><div id="episode_list"></div><script>function episode_list(page){ $.post('/proc/episode_list', {novel_no: 123, sort: '', page: page}); }</script></body></html>`;
+  // A page of its list, as the site sends it: rows, a comments link in each, and how many pages.
+  const listPage = (page, pages, per = 20, total = 47) => {
+    const rows = [];
+    for (let i = page * per; i < Math.min(total, (page + 1) * per); i += 1) {
+      rows.push(`<tr data-episode-no="${2900000 + i * 31}" onclick="location='/viewer/${2900000 + i * 31}'"><td><span>${i < 10 ? '무료' : '유료'}</span><b>${i < 10 ? '무료' : '유료'} ${i + 1}화. 하루의 ${i + 1}</b><span>24.11.01</span><a href="javascript:void(0)">댓글</a></td></tr>`);
+    }
+    return `${rows.join('')}<script>var max_page = '${pages}';</script>`;
+  };
+  const site = (asked) => async (url, options = {}) => {
+    asked.push({ url, form: options.form ?? null, referer: options.referer || '' });
+    const html = url === 'https://novelpia.com/proc/episode_list' && options.form != null
+      ? listPage(Number(/page=(\d+)/.exec(options.form)[1]), 3)
+      : url === NOVEL ? novelPage : '<html><body>nothing</body></html>';
+    return { url, status: 200, type: 'text/html', blob: new Blob([html], { type: 'text/html' }) };
+  };
+
+  await t('Novelpia: a novel\'s chapters are read from its list as its page asks for it -- every page, in order, named by their titles', async () => {
+    const asked = [];
+    const found = await web.findLinks([NOVEL], { fetchPage: site(asked), listGap: 0 });
+    assert.equal(found.links.length, 47);
+    assert.equal(found.links[0].url, 'https://novelpia.com/viewer/2900000');
+    assert.equal(found.links[46].url, `https://novelpia.com/viewer/${2900000 + 46 * 31}`);
+    assert.equal(found.links[0].text, '1화. 하루의 1');
+    assert.equal(found.links[12].text, '13화. 하루의 13');
+    assert.equal(found.title, '악역 영애의 하루');
+    assert.equal(found.author, '한글작가');
+    assert.equal(found.cover, 'https://images.novelpia.com/cover/123.jpg');
+    assert.equal(found.failed.length, 0);
+    // The novel's page once, then its list a page at a time, as the page asks: posted, from the novel's page.
+    assert.deepEqual(asked.map((a) => [a.url, a.form]), [
+      [NOVEL, null],
+      ['https://novelpia.com/proc/episode_list', 'novel_no=123&sort=&page=0'],
+      ['https://novelpia.com/proc/episode_list', 'novel_no=123&sort=&page=1'],
+      ['https://novelpia.com/proc/episode_list', 'novel_no=123&sort=&page=2'],
+    ]);
+    assert.ok(asked.slice(1).every((a) => a.referer === NOVEL));
+    // Taken as its chapters (not a menu's links).
+    assert.equal(web.likelyChapters(found.links, NOVEL).size, 47);
+  });
+
+  await t('Novelpia: a list that comes back empty is said, not taken for a book; its global site and any other are read as before', async () => {
+    const empty = async (url, options = {}) => ({ url, status: 200, type: 'text/html', blob: new Blob([options.form != null ? '' : novelPage], { type: 'text/html' }) });
+    const found = await web.findLinks([NOVEL], { fetchPage: empty, listGap: 0 });
+    assert.equal(found.links.length, 0);
+    assert.match(found.failed[0].reason, /came back empty/);
+    for (const url of ['https://global.novelpia.com/novel/123', 'https://other.example/novel/123']) {
+      assert.equal(web.novelpiaNovel(url), null);
+      const asked = [];
+      await web.findLinks([url], { fetchPage: site(asked), listGap: 0, maxPages: 1 });
+      assert.ok(asked.every((a) => a.form == null), `${url}: a form was posted`);
+    }
+    // Rows sent bare (no table round them) are still read.
+    assert.equal(web.novelpiaRows(listPage(0, 1, 5, 5)).rows.length, 5);
+    assert.equal(web.novelpiaRows(`<table>${listPage(0, 1, 5, 5)}</table>`).rows.length, 5);
+  });
+
+  await t('Novelpia: the list is asked for by the app as a form, from the novel\'s page; an app without it says to update', async () => {
+    const before = window.GrimoireWeb;
+    const sent = [];
+    window.GrimoireWeb = { fetch() {}, fetchForm: (id, url, form, referer) => sent.push({ id, url, form, referer }), release() {} };
+    const asking = web.download('https://novelpia.com/proc/episode_list', { list: true, form: 'novel_no=1&sort=&page=0', referer: NOVEL });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(sent.length, 1);
+    assert.deepEqual([sent[0].url, sent[0].form, sent[0].referer], ['https://novelpia.com/proc/episode_list', 'novel_no=1&sort=&page=0', NOVEL]);
+    const path = `data:text/html;base64,${Buffer.from(listPage(0, 1, 2, 2)).toString('base64')}`;
+    web.settleWeb(sent[0].id, true, JSON.stringify({ url: sent[0].url, status: 200, type: 'text/html', path }));
+    assert.equal((await asking).status, 200);
+    window.GrimoireWeb = { fetch() {}, release() {} };
+    await assert.rejects(web.download('https://novelpia.com/proc/episode_list', { list: true, form: 'x' }), /update the app/);
+    window.GrimoireWeb = before;
   });
 }
 

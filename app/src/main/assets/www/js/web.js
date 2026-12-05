@@ -94,7 +94,7 @@ async function downloadAs(url, options = {}) {
   /* A picture (or any file) is fetched as it is, always: the renderer is
    * for pages, and would wait out a page's settling for every picture and
    * hand it back wrapped in one. */
-  if (!canRender() || options.picture || FILE_ADDRESS.test(url)) return fetchNative('fetch', url, options);
+  if (!canRender() || options.picture || options.form != null || FILE_ADDRESS.test(url)) return fetchNative('fetch', url, options);
   let host = '';
   try { host = new URL(url).host; } catch { /* the fetch says what is wrong with it */ }
   /* A site already found to build its pages in script is rendered from the
@@ -203,6 +203,67 @@ export function azureName(url, text) {
   if (!onAzure(url)) return text;
   const name = String(text || '').replace(AZURE_WHEN, '').trim();
   return name || text;
+}
+
+/* ── Novelpia: its list, as its page asks for it ─────────────────────────
+ *
+ * novelpia.com shows a novel's chapters in a list its page's script asks the
+ * site for, a page of rows at a time (/proc/episode_list), each row a chapter
+ * with no link in it -- <tr data-episode-no="...">, opened by script. Read as
+ * a page, the novel's page had no chapters to find. Here the list is asked
+ * for as the page asks for it, at the pace every list page is asked for, and
+ * each row is the chapter /viewer/<its number>, named by its title (<b>),
+ * without "무료"/"유료" before it. Its title, author and cover from the novel's
+ * page. novelpia.com only, not its global site: every other site as before.
+ */
+const NOVELPIA_NOVEL = /^https?:\/\/(?:www\.)?novelpia\.com\/novel\/(\d+)/i;
+const NOVELPIA_LIST = 'https://novelpia.com/proc/episode_list';
+export const novelpiaNovel = (url) => NOVELPIA_NOVEL.exec(String(url || ''))?.[1] || null;
+
+/** The rows of one page of Novelpia's list, and how many pages it says it has (0: not said). */
+export function novelpiaRows(html) {
+  // Its rows alone, as the page puts them into its table: put in one here, or a parser drops them.
+  const doc = parseHtml(/<table[\s>]/i.test(html) ? html : `<table>${html}</table>`);
+  const rows = [];
+  for (const row of doc.querySelectorAll('tr[data-episode-no]')) {
+    const no = String(row.getAttribute('data-episode-no') || '').trim();
+    if (!/^\d+$/.test(no)) continue;
+    const name = tidy(row.querySelector('b')?.textContent || '').replace(/^(?:무료|유료|대여|소장)\s*/, '');
+    rows.push({ url: `https://novelpia.com/viewer/${no}`, text: name });
+  }
+  const pages = /max_page\s*=\s*['"]?(\d+)/.exec(html);
+  return { rows, pages: pages ? Number(pages[1]) : 0 };
+}
+
+async function novelpiaList(address, fetchPage, { maxPages, stopped, onPage }) {
+  const novel = novelpiaNovel(address);
+  const out = { links: [], title: '', author: '', cover: '' };
+  // The novel's page, as a reader opens it: its title, author and cover.
+  try {
+    const page = await fetchPage(address, { list: true });
+    const doc = parseHtml(decodePage(await bytesOf(page.blob), page.type));
+    const meta = (name) => doc.querySelector(`meta[property="${name}"]`)?.getAttribute('content') || '';
+    out.title = tidy(meta('og:title').replace(/^.*세상!\s*-\s*/, ''));
+    out.author = tidy(doc.querySelector('a.writer-name')?.textContent || '');
+    out.cover = meta('og:image');
+  } catch { /* the list is what matters */ }
+  const seen = new Set();
+  let pages = 1;
+  for (let at = 0; at < pages && at < maxPages && !stopped(); at += 1) {
+    onPage?.(at + 1, pages);
+    const page = await fetchPage(NOVELPIA_LIST, { list: true, referer: address, form: `novel_no=${novel}&sort=&page=${at}` });
+    const got = novelpiaRows(decodePage(await bytesOf(page.blob), page.type));
+    if (at === 0 && got.pages > 1) pages = got.pages;
+    let fresh = 0;
+    for (const row of got.rows) {
+      if (seen.has(row.url)) continue;
+      seen.add(row.url);
+      out.links.push({ ...row, chrome: false, kind: null });
+      fresh += 1;
+    }
+    if (!fresh) break;   // a page with nothing new: the list has ended
+  }
+  return out;
 }
 
 /* ── pages built by script ────────────────────────────────────────────
@@ -573,7 +634,7 @@ export function scriptBuilt(html) {
   return tidy(body.textContent).length < 400 && body.querySelectorAll('a[href]').length < 8;
 }
 
-function fetchNative(method, url, { timeout = 90000, list = false, textOnly = false, press = null, ocr = null, pictureBook: book = false, referer = '', readWait = 0 } = {}) {
+function fetchNative(method, url, { timeout = 90000, list = false, textOnly = false, press = null, ocr = null, pictureBook: book = false, referer = '', readWait = 0, form = null } = {}) {
   // A page that says to wait is waited on for up to three minutes, there; a
   // list whose "show more" is pressed, for as long as that takes (WebBridge);
   // a chapter read by OCR, three minutes more for the reading; a picture
@@ -638,6 +699,11 @@ function fetchNative(method, url, { timeout = 90000, list = false, textOnly = fa
         + (readWait > 0 && !list ? `@${Math.round(readWait)}` : '');
       // "p": a picture book's episode, walked through for its pictures (see WebBridge PB_WALK).
       if (method === 'render') window.GrimoireWeb.render(id, url, renderAsk(url, list) + reading, listing || (book ? 'p' : textOnly ? 't' : '0'));
+      // A form posted, as the site's own page posts it (Novelpia's list): only where the app can.
+      else if (form != null) {
+        if (!window.GrimoireWeb.fetchForm) throw new Error('this copy of the app cannot ask the site for its list (update the app)');
+        window.GrimoireWeb.fetchForm(id, url, form, referer || '');
+      }
       // A picture, saying the page it is on, as the browser does (a picture server may check).
       else if (referer && window.GrimoireWeb.fetchFrom) window.GrimoireWeb.fetchFrom(id, url, referer);
       else window.GrimoireWeb.fetch(id, url);
@@ -2052,6 +2118,28 @@ export async function findLinks(addresses, {
   let pagesTotal = 0;
   for (const [at, address] of addresses.entries()) {
     if (shut || stopped()) break;
+    // Novelpia's novel page: its list as its page asks for it (see novelpiaList).
+    if (novelpiaNovel(address)) {
+      try {
+        const got = await novelpiaList(address, fetchPage, {
+          maxPages, stopped,
+          onPage: (page, pages) => onProgress?.(at / addresses.length, address, page, pages > 1 ? pages : 0),
+        });
+        for (const link of got.links) {
+          if (seen.has(link.url)) continue;
+          seen.set(link.url, link);
+          links.push(link);
+        }
+        title ||= got.title;
+        author ||= got.author;
+        cover ||= got.cover;
+        pagesRead += 1;
+        if (!got.links.length) failed.push({ address, reason: 'its list of chapters came back empty (signed in to Novelpia in the app?)' });
+      } catch (error) {
+        failed.push({ address, reason: error.message || String(error) });
+      }
+      continue;
+    }
     /* A WordPress list of posts goes on, a page at a time, to the oldest
      * post: each page's "older posts" is followed, so the whole serial is
      * listed from its contents page alone rather than its newest ten. */

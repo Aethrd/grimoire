@@ -241,6 +241,30 @@ public class WebBridge {
     }
 
     /**
+     * As fetch, with a form posted, as a site's own page posts it when its script asks
+     * for part of the page -- Novelpia's list of chapters (web.js, novelpiaList). The
+     * page it is asked from is said, as the browser says it. Only the first request is
+     * posted: a redirect after it is followed by asking, as the browser does.
+     */
+    @JavascriptInterface
+    public void fetchForm(final String id, final String address, final String form, final String referer) {
+        io.execute(() -> {
+            String safeId = id == null ? "x" : id.replaceAll("[^A-Za-z0-9_-]", "_");
+            File target = new File(dir(), safeId);
+            try {
+                JSONObject result = download(address, target, referer, form == null ? "" : form);
+                result.put("path", ORIGIN + "/handoff/web/" + Uri.encode(safeId));
+                settle(id, true, result.toString());
+            } catch (Exception e) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+                Log.w(TAG, "Could not fetch " + address, e);
+                settle(id, false, describe(e));
+            }
+        });
+    }
+
+    /**
      * Open one address in an unseen browser, let its scripts build the page,
      * and answer as fetch does, with the page as it then stands.
      *
@@ -2355,6 +2379,11 @@ public class WebBridge {
 
     /** As above, saying which page it was asked from (a picture's page): as the browser would. */
     private JSONObject download(String address, File target, String referer) throws IOException, JSONException {
+        return download(address, target, referer, null);
+    }
+
+    /** As above, and with a form posted (null: none) -- see fetchForm. */
+    private JSONObject download(String address, File target, String referer, String form) throws IOException, JSONException {
         URL url = new URL(address);
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             String scheme = url.getProtocol().toLowerCase(Locale.ROOT);
@@ -2382,6 +2411,22 @@ public class WebBridge {
                  * that will not hand its pictures to anyone else checks. */
                 if (referer != null && !referer.isEmpty()) connection.setRequestProperty("Referer", referer);
                 addCookies(connection, url);
+                if (form != null) {
+                    // As the page's own script posts it: a form, from the page, wanting part of a page back.
+                    byte[] body = form.getBytes(StandardCharsets.UTF_8);
+                    connection.setRequestMethod("POST");
+                    connection.setDoOutput(true);
+                    connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+                    connection.setRequestProperty("X-Requested-With", "XMLHttpRequest");
+                    connection.setRequestProperty("Accept", "*/*");
+                    connection.setRequestProperty("Origin", url.getProtocol() + "://" + url.getHost());
+                    connection.setFixedLengthStreamingMode(body.length);
+                    try (OutputStream out = connection.getOutputStream()) {
+                        out.write(body);
+                    }
+                    // A redirect after it is asked for, not posted again.
+                    form = null;
+                }
 
                 int status = connection.getResponseCode();
                 keepCookies(connection, url);
