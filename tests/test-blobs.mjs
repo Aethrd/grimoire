@@ -492,6 +492,71 @@ await t('the check, told by a book downloaded with the site\'s page (My Wife Is 
   assert.ok(check.analyse({ meta: { title: 'x', creator: 'x', language: 'en' }, chapters: [{ file: 'a', title: 'Chapter 1', imgs: 0, lines: ['Chapter 1', 'It rained.', 'Support me on Patreon for early chapters!'] }], toc: [], names: new Set(['a']) }).items.some((x) => /site\/translator/.test(x.msg)));
 });
 
+await t('the check, told by a book with named chapters (I Pulled Excalibur): its arcs, renamed parts, section pages and own page not called faults', async () => {
+  /* Its report: 8 problems, none real -- an arc's chapters ("Blue Spear" on
+   * every page) called the same chapter told twice; parts (7)(8) "missing",
+   * there as "The Codex Written in Blood (7)"; "The End■, An ■■ to
+   * Everything" with letters blacked out by the author; "Main Story", an
+   * empty page heading the book, called an EMPTY chapter; "About this book"
+   * very short; 445 chapters "without a number" in a book that names them;
+   * "the next chapter of Arthur's epic" called site text. */
+  const check = await import(new URL('../app/src/main/assets/www/js/check.js', import.meta.url).href);
+  let seed = 11;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const vocab = Array.from({ length: 900 }, (_, k) => `w${k.toString(36)}${'aeiou'[k % 5]}`);
+  const arcWords = ['blue', 'spear', 'erosion', 'outland', 'najin', 'knight', 'desert', 'hourglass'];
+  const sentence = (arc) => {
+    const n = 9 + Math.floor(rnd() * 8);
+    const w = Array.from({ length: n }, () => (arc && rnd() < 0.3 ? arcWords[Math.floor(rnd() * arcWords.length)] : vocab[Math.floor(rnd() * vocab.length)]));
+    if (arc && rnd() < 0.5) w.splice(2, 0, 'the', 'blue', 'spear');
+    return `${w[0][0].toUpperCase()}${w.join(' ').slice(1)}.`;
+  };
+  const prose = (arc = false) => Array.from({ length: 60 }, () => sentence(arc));
+  const named = [
+    'Hound Najin (1)', 'Hound Najin (2)', 'Dissonance (1)', 'Dissonance (2)', 'Dissonance (3)',
+    'The Forgotten (1)', 'The Forgotten (2)', 'The Forgotten (3)', 'The Forgotten (4)', 'The One Who Remembers (5)',
+    'Rules Written in Blood (1)', 'Rules Written in Blood (2)', 'The Codex Written in Blood (3)', 'The Codex Written in Blood (4)', 'Rules Written in Blood (5)',
+    'The End, An End to Everything (1)', 'The End■, An ■■ to Everything (2)', 'The End■, An ■ to Everything (3)', 'The End, An End to Everything (4)', 'Turning Point',
+  ];
+  const chapters = [
+    { file: 'c1.xhtml', title: 'About this book', imgs: 0, lines: ['I Will Pull Excalibur', 'NariaTa · 엑스칼리버 뽑습니다', 'In a place where no stars could be seen, I swore an oath.', 'Fantasy · Constellations · Swordmaster'] },
+    { file: 'c2.xhtml', title: 'Main Story', imgs: 0, lines: ['Main Story'] },
+    ...named.map((title, k) => {
+      const lines = prose(k >= 5 && k <= 9);
+      if (k === 3) lines[20] = '"The story is continuing. It\'s not over—it goes on to the next chapter and beyond."';
+      return { file: `n${k}.xhtml`, title, imgs: 0, lines: [title, ...lines] };
+    }),
+    { file: 'z1.xhtml', title: 'Afterword & Side Stories', imgs: 0, lines: ['Afterword & Side Stories'] },
+    { file: 'z2.xhtml', title: 'Afterword', imgs: 0, lines: ['Afterword', ...prose()] },
+  ];
+  const run = (list) => {
+    const res = check.analyse({ meta: { title: 'I Pulled Excalibur', creator: 'NariaTa', language: 'en' }, chapters: list, toc: list.map((c) => [c.file, c.title]), names: new Set(list.map((c) => c.file)), missingImgs: [], coverDupes: [] });
+    const said = (sev, rx) => res.items.some((x) => x.sev === sev && rx.test(`${x.where} ${x.msg} ${x.excerpt.join(' ')}`));
+    return { res, said, text: check.reportText(res) };
+  };
+  const r = run(chapters);
+  assert.equal(r.res.items.filter((x) => x.sev === '✗').length, 0, r.text);
+  assert.ok(!r.said('✗', /tells the same/), r.text);
+  assert.ok(r.said('·', /#17 Rules Written in Blood \(5\).*parts 3, 4 of this series named otherwise: "The Codex Written in Blood"/), r.text);
+  assert.ok(r.said('·', /#21 The End, An End to Everything \(4\).*parts 2, 3 of this series named otherwise/), r.text);
+  assert.ok(r.said('·', /#2 Main Story.*section heading page/), r.text);
+  assert.ok(r.said('·', /Afterword & Side Stories.*section heading page/), r.text);
+  // Named, with one numbered among them (its "Chapter 0"): said once, not each.
+  const once = run([chapters[0], { file: 'c0.xhtml', title: 'Chapter 0', imgs: 0, lines: ['Chapter 0', ...prose()] }, ...chapters.slice(1)]);
+  assert.ok(once.said('·', /chapters are named, not numbered \(\d+ without a number\)/), once.text);
+  assert.ok(!once.said('?', /no chapter number found/), once.text);
+  assert.ok(!r.said('?', /no chapter number found|ends without finishing|site\/translator text/), r.text);
+  assert.ok(!r.said('✗', /About this book/), r.text);
+
+  // What it still says: a part truly missing, under no name like its own; a site's link; an empty chapter of the story.
+  const cut = chapters.filter((c) => !/Codex/.test(c.title)).map((c) => (c.title === 'Dissonance (2)' ? { ...c, lines: ['Dissonance (2)'] } : c));
+  cut.find((c) => c.title === 'Hound Najin (2)').lines.push('Next Chapter »');
+  const m = run(cut);
+  assert.ok(m.said('✗', /Rules Written in Blood \(5\).*part \(2\) is followed by \(5\) — part missing/), m.text);
+  assert.ok(m.said('✗', /Dissonance \(2\).*EMPTY chapter/), m.text);
+  assert.ok(m.said('?', /site\/translator text/), m.text);
+});
+
 await t('a book checked for what goes wrong in a download: gaps, typos, duplicates, placeholders, cut chapters, site text -- as epub_check.py does', async () => {
   const check = await import(new URL('../app/src/main/assets/www/js/check.js', import.meta.url).href);
   const prose = (n) => Array.from({ length: 12 }, (_, k) => `그는 ${n}번째 날의 ${k + 1}번째 일을 천천히 끝냈다. 하늘은 맑고 바람은 조용했다.`);

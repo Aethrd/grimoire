@@ -44,6 +44,27 @@ const NUM_PATTERNS = [
   new RegExp(`第\\s*([${CJK_NUM}]+)\\s*[章话話回节節集篇幕]`, 'u'),
   /\b(?:chapter|chap|ch|episode|ep)\s*\.?\s*#?\s*(\d+)/iu,
 ];
+/** Two series' names nearly the same: most of their words shared (a word renamed, letters blacked out "■"). */
+function alikeNames(a, b) {
+  const words = (t) => {
+    const out = new Set();
+    for (const w of String(t).normalize('NFKC').toLowerCase().replace(/■+/gu, ' ').match(/[\p{L}\p{N}]+/gu) || []) {
+      // Chinese, Japanese, Korean run together: by pairs of characters.
+      if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(w) && [...w].length > 2) {
+        const cs = [...w];
+        for (let k = 0; k + 1 < cs.length; k += 1) out.add(cs[k] + cs[k + 1]);
+      } else out.add(w);
+    }
+    return out;
+  };
+  const A = words(a);
+  const B = words(b);
+  if (A.size < 2 || B.size < 2) return false;
+  let both = 0;
+  for (const w of A) if (B.has(w)) both += 1;
+  return both >= 2 && both / (A.size + B.size - both) >= 0.5;
+}
+
 /** Python's re.match: from the start only. */
 const anchored = (rx) => new RegExp(`^(?:${rx.source})`, rx.flags.replace('g', ''));
 const NUM_AT_START = NUM_PATTERNS.map(anchored);
@@ -57,7 +78,9 @@ const SPECIAL = new RegExp('(프롤로그|에필로그|서장|종장|후기|작�
   + '序章|序幕|楔子|引子|尾声|尾聲|终章|終章|完本感言|上架感言|感言|后记|後記|あとがき|まえがき|プロローグ|エピローグ|登場人物|人物紹介|'
   + 'あらすじ|내용\\s*소개|작품\\s*소개|内容简介|简介|synopsis|table of contents|contents|目次|目录|목차|cover|表紙|封面|표지|'
   + 'copyright|about (?:the )?(?:author|illustrator|translator)|about j-novel|newsletter|credits|title page|illustrations?|'
-  + 'characters|character list|\\bmap\\b|the story so far|bonus short story|奥付|著作権|版权|版權|저작권|판권)', 'iu');
+  + 'characters|character list|\\bmap\\b|the story so far|bonus short story|奥付|著作権|版权|版權|저작권|판권|'
+  // The book's own page about itself: its title, author, blurb and tags.
+  + 'about (?:this|the) (?:book|novel|series|work)|book info(?:rmation)?|작품\\s*정보|作品紹介|作品信息)', 'iu');
 const SIDE = /(외전|번외|특별\s*편|특외|side\s*stor(?:y|ies)|extra|bonus|番外|外传|外傳|外伝|後日談|後日譚|後話|閑話|幕間|SS\b|after\s*stor(?:y|ies)|afterstory)/iu;
 const PART = /^(.*?)\s*[(（[［]\s*(\d+|[上中下](?:\s*[、,，]\s*[上中下])*|[一二三四五六七八九十]+)\s*[)）\]］]\s*$/u;
 const PART_AFTER_NUM = new RegExp(`(?:第\\s*[${CJK_NUM}]+\\s*[章话話回节節]|\\d+\\s*화)\\s*\\(\\s*(\\d+|[上中下](?:\\s*[、,]\\s*[上中下])*|[一二三四五六七八九十]+)\\s*\\)`, 'du');
@@ -74,7 +97,10 @@ const AUTHOR_NOTE = /(작품\s*후기|작가의\s*말|작가\s*후기|author'?s?
 const NOTICE = /(공지|휴재|휴재\s*공지|연재\s*(?:중단|재개)|notice|announcement|hiatus|on break|請假|请假|休更|卡文|斷更|断更|更新(?:說明|说明|通知)|復更|复更|上架感言|お知らせ|休載|活動報告)/iu;
 const JUNK = new RegExp('(https?://|www\\.[a-z]|\\b[a-z0-9-]+\\.(?:com|net|org|io|me|co|kr|cn|jp|xyz|info)\\b|'
   + 'translator\\s*:|editor\\s*:|proofreader\\s*:|\\bTL\\s*(?:note|:)|\\bT/N\\b|\\bED\\s*:|patreon|ko-?fi|discord\\.(?:gg|com)|(?:our|join|the)\\s+discord\\s+(?:server|channel)|'
-  + 'previous chapter|next chapter|no (?:previous|next) chapter|table of contents|suggest an edit|'
+  /* The site's links, a line of their own -- "Next Chapter »", "‹ Prev chapter | Next chapter ›" -- not the
+   * story's "it goes on to the next chapter and beyond", "the next chapter of Arthur's epic". */
+  + '^\\s*[<«‹←]?\\s*(?:previous|prev\\.?|next)\\s+chapter\\s*[>»›→]?\\s*$|(?:previous|prev\\.?)\\s+chapter\\s*[|/·•]\\s*next\\s+chapter|'
+  + 'no (?:previous|next) chapter|table of contents|suggest an edit|'
   // "support me" alone is the story's ("Rene hurried to support me"): the site's asks where, or whom.
   + 'read (?:the )?(?:latest|more) (?:chapters? )?(?:at|on)|read (?:it|this) (?:at|on) \\S+\\.(?:com|net|org)|support (?:us|me) (?:on|at|via|through)\\b|support the translator|join our (?:discord|patreon|server|community)|'
   + 'novelupdates|wuxiaworld|webnovel\\.com|royalroad|'
@@ -85,6 +111,9 @@ const JUNK = new RegExp('(https?://|www\\.[a-z]|\\b[a-z0-9-]+\\.(?:com|net|org|i
 const EXTRA = /(일러스트|삽화|팬\s*아트|축전|굿즈|이모티콘|용사콘|출시|이벤트|감사\s*(?:인사|드립니다)|illustrations?|fan\s*-?\s*art|artwork|merch|giveaway|插图|插圖|插画|插畫|イラスト|ファンアート|挿絵)/iu;
 /* A page that only heads a section of the book: 본편, 외전, Part 2, Volume 3, 第一卷. */
 const DIVIDER = new RegExp(`^\\s*(?:본편|외전|부록|번외편?|특별편|작가\\s*공지|(?:제\\s*)?\\d+\\s*(?:부|권)|(?:part|volume|vol\\.|book|arc|season)\\s*[\\dIVX]+|第\\s*[${CJK_NUM}]+\\s*[卷部篇])(?:\\s*[·・,，/&+]\\s*\\S.{0,30})?\\s*$`, 'iu');
+/* A page with nothing but such a name, heading what follows: Main Story, Afterword & Side Stories,
+ * Illustrations. Only a page with no text of its own -- an "Afterword" with words is the afterword. */
+const SECTION_PAGE = /^\s*(?:main\s+story|side\s+stor(?:y|ies)|extras?|bonus\s+(?:chapters|stories)|special\s+chapters|appendix|afterword|illustrations?|gallery|본편|외전|번외)(?:\s*[·・,，/&+]\s*(?:and\s+)?\S.{0,30}|\s+and\s+\S.{0,30})?\s*$/iu;
 /* The end of the series said in a title: an afterword is the book's end, wherever it is. */
 const WRAP_UP = /(완결\s*후기|완결\s*(?:인사|공지)|후기|afterword|完本感言|完结感言|完結感言|あとがき|신작\s*공지|차기작)/iu;
 /* Where the story begins. */
@@ -390,6 +419,7 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
     if (meta.title) base = base.replaceAll(nfkc(meta.title), '');
     c.part = part;
     c.base = norm(base);
+    c.baseName = base.trim();   // as written, its words apart (alikeNames)
     const arc = c.heads.map((h) => ARC.exec(h)).find((m, k) => m && findNum(c.heads[k]) === null);
     c.arc = arc ? [parseInt(arc[1], 10), PART.exec(arc[2]) ? PART.exec(arc[2])[1] : arc[2]] : null;
   });
@@ -471,7 +501,11 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
     R.items.push(...best[0].items.slice(0, 5));
   } else R.items.push(...best[0].items);
   const unnumbered = chs.filter((c) => c[primary] === null && !c.special && !c.side && !c.notice && !c.ph && c.size > 0);
-  if (main.length && unnumbered.length) {
+  /* A book whose chapters are named, not numbered -- "Hound Najin (1)", "Dissonance (3)" -- has no number
+   * missing from any of them: said once, not 445 times. Where most are numbered, those without are said. */
+  if (main.length && unnumbered.length && main.length < 0.2 * (main.length + unnumbered.length)) {
+    R.add('·', '', `chapters are named, not numbered (${commas(unnumbered.length)} without a number) — their order is the book's own`);
+  } else if (main.length && unnumbered.length) {
     for (const c of unnumbered.slice(0, 20)) {
       const alt = c[other];
       R.add(c.size > 300 ? '?' : '·', W(c), `no chapter number found${alt !== null && primary === 'nText' ? ` in the text (title says ${alt})` : ''}`,
@@ -524,7 +558,16 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
         if (pb > last + 1) {
           const miss = [];
           for (let m = last + 1; m < pb && miss.length < 16; m += 1) miss.push(m);
-          R.add('✗', W(b), `part (${b.part}) comes after (${last}) of the same series — part${miss.length > 1 ? 's' : ''} ${miss.join(', ')} missing`);
+          /* Not missing: there, under a name nearly the same -- "The Codex Written in Blood (7)" between
+           * "Rules Written in Blood (6)" and "(9)", "The End■, An ■■ to Everything (3)" with its letters
+           * blacked out on purpose. Said as named otherwise, not as missing. */
+          const lastAt = chs.findLastIndex((c, j) => j < k && (c.base || (c.arc ? `arc:${c.arc[0]}` : '')) === key);
+          const between = chs.slice(lastAt + 1, k).filter((c) => c.part && c.base && alikeNames(c.baseName, b.baseName));
+          const found = miss.filter((m) => between.some((c) => pv(c.part) === m));
+          if (found.length === miss.length) {
+            const names = [...new Set(between.filter((c) => miss.includes(pv(c.part))).map((c) => c.baseName))];
+            R.add('·', W(b), `part${miss.length > 1 ? 's' : ''} ${miss.join(', ')} of this series named otherwise: "${clip(names[0], 50)}"${names.length > 1 ? ` (+${names.length - 1})` : ''}`);
+          } else R.add('✗', W(b), `part (${b.part}) comes after (${last}) of the same series — part${miss.length > 1 ? 's' : ''} ${miss.join(', ')} missing`);
         } else if (pb <= last) {
           R.add('?', W(b), `part (${b.part}) of a series already at (${last}) — repeated, or out of order?`);
         }
@@ -582,7 +625,10 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
     if (c.size === 0) {
       if (c.imgs) continue;
       // A page that only heads a section (본편, 외전 · 공지, Part 2): nothing missing from it.
-      if (c.divider) { R.add('·', W(c), 'section heading page (no text of its own)'); continue; }
+      if (c.divider || [c.title, c.heads[0]].some((t) => t && len(t) <= 60 && SECTION_PAGE.test(t))) {
+        R.add('·', W(c), 'section heading page (no text of its own)');
+        continue;
+      }
       R.add(!c.special ? '✗' : '?', W(c), 'EMPTY chapter (no text)');
       continue;
     }
@@ -709,6 +755,15 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
    * last few chapters' counts held at once. */
   {
     const hash = (t) => { let h = 0x811c9dc5; for (let i = 0; i < t.length; i += 1) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193); } return h >>> 0; };
+    /* In sixths, each compared with each: a telling told again goes the same
+     * way through -- its first sixth like the other's first, its fifth like
+     * the other's fifth -- more than any sixth is like the other's sixths
+     * elsewhere. Chapters of one arc share its names and words all through,
+     * in no order: "The Forgotten (3)" and "(5)", "Blue Spear" on every page,
+     * were alike by their first and last thirds (0.32) and not told twice.
+     * Measured on six books: twice-told 0.27-0.30 above the rest, every other
+     * pair 0.09 or under. */
+    const SIXTHS = 6;
     const ends = (c) => {
       const text = c.story.join('\n');
       const out = [];
@@ -720,7 +775,7 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
         for (let k = 0; k + 2 < t.length; k += 1) { const h = hash(t[k] + t[k + 1] + t[k + 2]); if ((h & 7) === 0) out.push(h); }
       }
       const n = out.length;
-      return n >= 60 ? [out.slice(0, Math.ceil(n / 3)), out.slice(Math.floor((2 * n) / 3))] : null;
+      return n >= 15 * SIXTHS ? Array.from({ length: SIXTHS }, (_, k) => out.slice(Math.floor((k * n) / SIXTHS), Math.floor(((k + 1) * n) / SIXTHS))) : null;
     };
     const told = chs.filter((c) => c.size > 0 && !c.special && !c.notice && !c.extra && !c.divider);
     const every = Math.max(1, Math.ceil(told.length / 200));
@@ -730,7 +785,7 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
       const e = ends(told[k]);
       if (!e) continue;
       sampled += 1;
-      for (const h of new Set([...e[0], ...e[1]])) df.set(h, (df.get(h) || 0) + 1);
+      for (const h of new Set(e.flat())) df.set(h, (df.get(h) || 0) + 1);
     }
     const weigh = (list) => {
       const tf = new Map();
@@ -752,13 +807,25 @@ export function analyse(book, { quiet = false, showAll = false } = {}) {
     const recent = [];
     for (const c of told) {
       const e = sampled >= 3 ? ends(c) : null;
-      const v = e ? [weigh(e[0]), weigh(e[1])] : null;
+      const v = e ? e.map(weigh) : null;
       if (v) {
         for (const [a, va] of recent) {
           const pair = `${Math.min(a.i, c.i)}:${Math.max(a.i, c.i)}`;
           if (seenPairs.has(pair)) continue;
-          const alike = Math.min(cos(va[0], v[0]), cos(va[1], v[1]));
-          if (alike >= 0.25) {
+          // Each sixth against the same sixth, and against those two and more away.
+          const along = [];
+          let apart = 0;
+          let apartN = 0;
+          for (let x = 0; x < SIXTHS; x += 1) {
+            for (let y = 0; y < SIXTHS; y += 1) {
+              if (x === y) along.push(cos(va[x], v[y]));
+              else if (Math.abs(x - y) >= 2) { apart += cos(va[x], v[y]); apartN += 1; }
+            }
+          }
+          const lift = along.reduce((sum, z) => sum + z, 0) / SIXTHS - apart / (apartN || 1);
+          along.sort((p, q) => p - q);
+          // And through all of it: no more than one sixth unlike its own.
+          if (lift >= 0.18 && along[1] >= 0.1) {
             seenPairs.add(pair);
             R.add('✗', W(c), `tells the same as #${a.i} ${clip(a.label, 40)}, in other words — the same chapter twice (another translation, or put up again)?`,
               `#${a.i}: ${clip(a.story[0] || '', 70)}`, `#${c.i}: ${clip(c.story[0] || '', 70)}`);
