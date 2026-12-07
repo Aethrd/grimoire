@@ -89,8 +89,15 @@ export function init(handlers) {
     clearTimeout(scrollTimer);
     scrollTimer = setTimeout(onScrolled, 90);
     holdSoon();
+    lastScrollAt = Date.now();
+    quietSoon();
     extendIfNeeded();
   }, { passive: true });
+  // A finger on the text: nothing above it changed until it is lifted and the page is still (fingerFree).
+  viewport.addEventListener('touchstart', () => { touching = true; }, { passive: true });
+  const lifted = () => { touching = false; quietSoon(); };
+  viewport.addEventListener('touchend', lifted, { passive: true });
+  viewport.addEventListener('touchcancel', lifted, { passive: true });
   // Anything in the flow changing size -- a picture arriving, a chapter added
   // or dropped, the fitting of a picture once its shape is known -- and the
   // line at the top of the screen is put back where it was (keepPlace).
@@ -1313,6 +1320,43 @@ export async function toggleTranslation() {
  * moves everything down, so the scroll position has to be corrected by
  * exactly the inserted height or the text jumps under the reader's eyes.
  */
+/* ── nothing above moved under a finger ──────────────────────────────────
+ *
+ * A chapter dropped off the top, or put on above, moves everything after it,
+ * and the place is put back at once (keepPlace) -- by setting where the page
+ * is scrolled to. With a finger on the screen, or the page still gliding from
+ * a flick, the phone's own scrolling has the page, and that setting was lost
+ * to it: the text jumped by the chapter taken away, a chapter or two at a
+ * stroke, minutes into reading, always while the finger was down. So the top
+ * is left as it is until the finger is lifted and the page has come to rest;
+ * the next chapter is still put on below (nothing above moves for that).
+ */
+let touching = false;
+let lastScrollAt = 0;
+let quietTimer = null;
+let trimPending = false;
+const QUIET_MS = 250;
+
+function fingerFree() {
+  return !touching && Date.now() - lastScrollAt >= QUIET_MS;
+}
+
+function quietSoon() {
+  clearTimeout(quietTimer);
+  quietTimer = setTimeout(() => {
+    quietTimer = null;
+    if (!fingerFree()) { if (!touching) quietSoon(); return; }
+    if (!isScroll() || !state.endless || extending || scrubbing) { trimPending = false; return; }
+    if (trimPending) {
+      trimPending = false;
+      trimWindow('start');
+      relayout();
+      onChange(state);
+    }
+    extendIfNeeded();
+  }, QUIET_MS);
+}
+
 async function extendIfNeeded() {
   if (!isScroll() || !state.endless || extending || scrubbing) return;
 
@@ -1330,7 +1374,9 @@ async function extendIfNeeded() {
       flow.appendChild(chapterSection(next));
       state.loaded.push(next.index);
       await imagesSettled();
-      trimWindow('start');
+      // The top dropped only with the page at rest (fingerFree): kept till then.
+      if (fingerFree()) trimWindow('start');
+      else { trimPending = true; quietSoon(); }
       relayout();
       onChange(state);
     } finally { extending = false; }
@@ -1338,6 +1384,8 @@ async function extendIfNeeded() {
   }
 
   if (nearTop && first > 0) {
+    // Put on above only with the page at rest: asked again when it is (quietSoon).
+    if (!fingerFree()) { quietSoon(); return; }
     extending = true;
     try {
       const previous = state.chapters[first - 1];

@@ -1029,4 +1029,21 @@ await t('a picture book keeps its picture as its place, and the place kept in sc
   assert.match(src, /requestAnimationFrame\(\(\) => \{ holdFrame = 0; keepPlace\(\); \}\)/);
 });
 
+await t('endless scroll: nothing above the screen changed while a finger is on it or the page glides -- the top dropped, a chapter put on above, once it rests', async () => {
+  /* The skips the reader met, minutes in, always with the finger down: a
+   * chapter dropped off the top moved the page, and putting it back (setting
+   * where it is scrolled to) was lost to the phone's own scrolling. */
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../app/src/main/assets/www/js/reader.js', import.meta.url), 'utf8');
+  assert.match(src, /function fingerFree\(\) \{\s*return !touching && Date\.now\(\) - lastScrollAt >= QUIET_MS;\s*\}/);
+  assert.match(src, /viewport\.addEventListener\('touchstart', \(\) => \{ touching = true; \}, \{ passive: true \}\);/);
+  assert.match(src, /viewport\.addEventListener\('touchend', lifted, \{ passive: true \}\);\s*viewport\.addEventListener\('touchcancel', lifted, \{ passive: true \}\);/);
+  // Put on below at once; the top dropped only at rest, kept for then.
+  assert.match(src, /if \(fingerFree\(\)\) trimWindow\('start'\);\s*else \{ trimPending = true; quietSoon\(\); \}/);
+  // Put on above only at rest.
+  assert.match(src, /if \(nearTop && first > 0\) \{\s*\/\/[^\n]*\n\s*if \(!fingerFree\(\)\) \{ quietSoon\(\); return; \}/);
+  // At rest: the top dropped that was kept, and the edges looked at again.
+  assert.match(src, /if \(trimPending\) \{\s*trimPending = false;\s*trimWindow\('start'\);[\s\S]{0,80}\}\s*extendIfNeeded\(\);/);
+});
+
 console.log(`\n${pass} assertions passed`);
