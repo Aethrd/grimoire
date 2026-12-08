@@ -261,7 +261,7 @@ t('Ch \u203a and \u2039 in endless scroll: one press, the chapter\'s own top at 
     // Loaded fresh: put at its start, not at the end of the one put in above it.
     assert.match(go, /atStartOf\(state\.chapterIndex\)/);
   }
-  assert.match(js.slice(js.indexOf('function onScrolled'), js.indexOf('function onScrolled') + 900), /arrive\(\);/);
+  assert.match(js.slice(js.indexOf('function onScrolled'), js.indexOf('function onScrolled') + 1200), /arrive\(\);/);
   // The reader taking over gives it up.
   assert.match(js, /viewport\.addEventListener\('touchstart', takeOver, \{ passive: true \}\);/);
   // The chapter list, to a chapter's start, the same.
@@ -361,8 +361,11 @@ t('a chapter added above or dropped off the top keeps the place once, not twice'
   Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 800 });
   const GAP = 40;
   const high = new WeakMap();
-  const sectionHeight = (section) => [...section.children].reduce((sum, p) => sum + (high.get(p) ?? 0), 0);
-  const gapAbove = (section) => (section.previousElementSibling ? GAP : 0);
+  // A hollow is as tall as it is set to be; the gap is between chapters (hollows are chapters to the stylesheet).
+  const sectionHeight = (section) => (section.classList.contains('chapter-hollow')
+    ? parseFloat(section.style.height) || 0
+    : [...section.children].reduce((sum, p) => sum + (high.get(p) ?? 0), 0));
+  const gapAbove = (section) => (section.previousElementSibling?.classList.contains('chapter') && section.classList.contains('chapter') ? GAP : 0);
   Object.defineProperty(viewport, 'scrollHeight', { configurable: true,
     get: () => [...flow.children].reduce((sum, section) => sum + gapAbove(section) + sectionHeight(section), 0) });
   const top = (el) => {
@@ -412,7 +415,7 @@ t('a chapter added above or dropped off the top keeps the place once, not twice'
   const atTop = () => [...flow.querySelectorAll('p')].find((p) => p.getBoundingClientRect().bottom > 1);
   const { holdPlace, keepPlace, trimWindow } = reader.placeForTest;
 
-  t('a chapter dropped off the top: the line read stays put, the gap above the next chapter and all', () => {
+  t('a chapter dropped off the top: emptied in its place, its room kept -- the line read stays put and the page is not moved at all', () => {
     lay(6, 10, 100);
     scroll = 5 * 1040 + 330;          // a third of a paragraph into the last chapter's fourth
     const line = atTop();
@@ -421,8 +424,62 @@ t('a chapter added above or dropped off the top keeps the place once, not twice'
     assert.equal(reader.state.loaded.length, 5);
     assert.ok(!flow.querySelector('[data-chapter="0"]'));
     assert.equal(line.getBoundingClientRect().top, was, 'the page skipped');
-    // 1000 of chapter and the 40 of gap that went with it -- by the sum it was 1000, and a 40px skip.
-    assert.equal(scroll, 4 * 1040 + 330);
+    // Nothing put back: where the page is scrolled to is not touched (under a finger, that was lost).
+    assert.equal(scroll, 5 * 1040 + 330);
+    const hollow = flow.firstElementChild;
+    assert.ok(hollow.classList.contains('chapter-hollow'));
+    assert.equal(hollow.dataset.from, '0');
+    assert.equal(hollow.style.height, '1000px');
+    assert.equal(hollow.textContent, '', 'its text kept');
+  });
+
+  t('hollows far behind are merged, their heights kept to part them again; nothing moves', () => {
+    lay(20, 10, 100);
+    scroll = 19 * 1040 + 200;
+    const line = atTop();
+    const was = line.getBoundingClientRect().top;
+    trimWindow('start');
+    assert.equal(reader.state.loaded.length, 5);
+    assert.equal(line.getBoundingClientRect().top, was);
+    assert.equal(scroll, 19 * 1040 + 200);
+    const hollows = [...flow.querySelectorAll('.chapter-hollow')];
+    assert.equal(hollows.length, 12);
+    assert.deepEqual([hollows[0].dataset.from, hollows[0].dataset.to], ['0', '3']);
+    // Which chapter a place among them is: by their heights.
+    const { chapterInHollows, hollowBefore } = reader.placeForTest;
+    assert.equal(chapterInHollows(hollows[0].getBoundingClientRect().top + 1040 * 2 + 5), 2);
+    assert.equal(chapterInHollows(hollows[5].getBoundingClientRect().top + 5), 8);
+    // The one before the first loaded, on its own: it was so already.
+    const own = hollowBefore(15);
+    assert.equal(own.dataset.from, '14');
+    assert.equal(line.getBoundingClientRect().top, was);
+  });
+
+  t('a merged hollow parted for the chapter just before what is loaded: at its own height, nothing moving', () => {
+    lay(20, 10, 100);
+    scroll = 19 * 1040 + 200;
+    trimWindow('start');
+    const line = atTop();
+    const was = line.getBoundingClientRect().top;
+    // Fill back down to where only the merged one is before the first loaded.
+    for (const h of [...flow.querySelectorAll('.chapter-hollow')].slice(1)) h.remove();
+    const first = Number(flow.querySelector('[data-chapter]').dataset.chapter);
+    const merged = flow.firstElementChild;
+    const total = parseFloat(merged.style.height);
+    merged.dataset.to = String(first - 1);
+    const rooms = Array.from({ length: first }, () => 1000);
+    merged.dataset.rooms = rooms.join(',');
+    merged.dataset.boxes = Array.from({ length: first }, () => 1000).join(',');
+    merged.dataset.from = '0';
+    merged.style.height = `${rooms.reduce((a, b) => a + b, 0) + 40 * (first - 1)}px`;   // their gaps inside it
+    void total;
+    const at = line.getBoundingClientRect().top;
+    const own = reader.placeForTest.hollowBefore(first);
+    assert.equal(own.dataset.from, String(first - 1));
+    assert.equal(own.style.height, '1000px');
+    assert.equal(own.previousElementSibling.dataset.to, String(first - 2));
+    assert.equal(line.getBoundingClientRect().top, at, 'parting moved the page');
+    void was;
   });
 
   t('a picture above the screen arriving late: the page does not move', () => {
@@ -478,6 +535,7 @@ t('a chapter added above or dropped off the top keeps the place once, not twice'
     trimWindow('start');
     assert.equal(reader.state.loaded.length, 7);
     assert.ok(flow.querySelector('[data-chapter="0"]'));
+    assert.equal(flow.querySelectorAll('.chapter-hollow').length, 0);
     // Read past them, they go.
     scroll = 6 * 140 - 40 + 10;
     trimWindow('start');

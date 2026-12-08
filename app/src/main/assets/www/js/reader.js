@@ -193,7 +193,10 @@ function keepPlace() {
   return shift;
 }
 /** For the tests: the keeping of the place, and the dropping of chapters, to drive. */
-export const placeForTest = { holdPlace, keepPlace, trimWindow: (from) => trimWindow(from), relayout: () => relayout() };
+export const placeForTest = {
+  holdPlace, keepPlace, trimWindow: (from) => trimWindow(from), relayout: () => relayout(),
+  hollowBefore: (first) => hollowBefore(first), chapterInHollows: (y) => chapterInHollows(y), hollowAtTop: () => hollowAtTop(),
+};
 
 /* ── mode ─────────────────────────────────────────────────────────────── */
 
@@ -1362,10 +1365,26 @@ async function extendIfNeeded() {
 
   const margin = viewportHeight() * 1.25;
   const nearBottom = viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - margin;
-  const nearTop = viewport.scrollTop <= margin;
 
   const last = state.loaded[state.loaded.length - 1];
   const first = state.loaded[0];
+  // Near the top of what is loaded -- the first chapter's top, below any hollows.
+  const viewTop = viewport.getBoundingClientRect().top;
+  const firstTop = sectionFor(first) ? sectionFor(first).getBoundingClientRect().top - viewTop : -viewport.scrollTop;
+  const nearTop = firstTop >= -margin;
+
+  /* Sent far up into the hollows (the rail, a drag on it): the chapter there opened, at rest -- not
+   * filled back one by one to reach it. */
+  if (firstTop > viewport.clientHeight + margin && hollows().length) {
+    if (!fingerFree()) { quietSoon(); return; }
+    const index = chapterInHollows(viewTop + 1);
+    if (index !== null) {
+      extending = true;
+      try { await loadChapter(index, 0); } finally { extending = false; }
+      onChange(state);
+      return;
+    }
+  }
 
   if (nearBottom && last < state.chapters.length - 1) {
     extending = true;
@@ -1390,7 +1409,15 @@ async function extendIfNeeded() {
     try {
       const previous = state.chapters[first - 1];
       holdPlace();
-      flow.insertBefore(chapterSection(previous), flow.firstChild);
+      const hollow = hollowBefore(first);
+      const section = chapterSection(previous);
+      if (hollow) {
+        // Filled again where it was, at least as tall as it was: its pictures coming do not move the page.
+        const box = Number(hollow.dataset.boxes);
+        section.style.boxSizing = 'border-box';
+        if (box > 0) section.style.minHeight = `${box}px`;
+        hollow.replaceWith(section);
+      } else flow.insertBefore(section, sectionFor(first) || flow.firstChild);
       state.loaded.unshift(previous.index);
       // At once, not after its pictures: the text does not move while they come.
       keepPlace();
@@ -1418,9 +1445,8 @@ function trimWindow(from) {
       if (section && section.getBoundingClientRect().bottom > viewport.getBoundingClientRect().top) break;
       state.loaded.shift();
       if (!section) continue;
-      // Removing from above moves everything up -- the gap above the next
-      // chapter with it: the place is put back by what is on screen, not a sum.
-      section.remove();
+      // Not taken away: emptied, its room kept (hollowOut) -- nothing below it moves.
+      hollowOut(section, index);
       releaseSection(index);
     } else {
       const index = state.loaded.pop();
@@ -1428,7 +1454,160 @@ function trimWindow(from) {
       releaseSection(index);
     }
   }
-  if (from === 'start') keepPlace();
+  if (from === 'start') { mergeHollows(); keepPlace(); }
+}
+
+/* ── chapters read past, kept as their room ───────────────────────────────
+ *
+ * A chapter dropped off the top of what is loaded was taken away, everything
+ * after it moved up by as much, and the place was put back by setting where
+ * the page is scrolled to. Every skip met reading on was that putting back
+ * going wrong -- lost under a finger, measured before pictures came, crossed
+ * with a tap or a chapter gone to. Now it is not taken away: its text and
+ * pictures go, and an empty block of exactly its height stays in its place
+ * (a "hollow"). Nothing below it moves, so nothing is put back.
+ *
+ * Read back up into it, it is filled again, held at least as tall as it was
+ * (min-height) so its pictures arriving do not move the page. Far behind,
+ * hollows are merged into one (HOLLOWS_KEPT), each chapter's height kept to
+ * part them again; a page never runs too tall for the browser. When the
+ * text is laid out anew -- another size, face, width -- their heights no
+ * longer hold, and they are let go (dropHollows), the place put back once
+ * by the anchor as it always was.
+ */
+const HOLLOWS_KEPT = 12;
+
+/** The hollow blocks in the flow, in order: each holds data-from..data-to, with their heights. */
+function hollows() {
+  return [...flow.children].filter((child) => child.classList.contains('chapter-hollow'));
+}
+
+function makeHollow(from, to, rooms, boxes) {
+  const hollow = document.createElement('section');
+  // A chapter still, to the stylesheet: the gap and seam around it stay as they were.
+  hollow.className = 'chapter chapter-hollow';
+  hollow.setAttribute('aria-hidden', 'true');
+  hollow.dataset.from = String(from);
+  hollow.dataset.to = String(to);
+  hollow.dataset.rooms = rooms.join(',');
+  hollow.dataset.boxes = boxes.join(',');
+  hollow.dataset.layout = layoutKey();
+  hollow.style.height = `${rooms.reduce((sum, h) => sum + h, 0)}px`;
+  return hollow;
+}
+
+/** What the heights were laid out at: the width of the text, and the type. */
+function layoutKey() {
+  return `${flow.clientWidth}|${JSON.stringify(state.layout || {})}`;
+}
+
+/** A chapter emptied in its place: an empty block of its height, so that nothing after it moves. */
+function hollowOut(section, index) {
+  const next = section.nextElementSibling;
+  const before = next ? next.getBoundingClientRect().top : null;
+  const box = section.getBoundingClientRect().height;
+  const hollow = makeHollow(index, index, [box], [box]);
+  section.replaceWith(hollow);
+  // Whatever the browser does about the gap between them: the next one is kept exactly where it was.
+  if (next) {
+    const drift = next.getBoundingClientRect().top - before;
+    if (Math.abs(drift) >= 0.5) {
+      const room = Math.max(0, box - drift);
+      hollow.dataset.rooms = String(room);
+      hollow.style.height = `${room}px`;
+    }
+  }
+  return hollow;
+}
+
+/** Hollows far behind merged, the oldest first: one block, their heights kept. Nothing after them moves. */
+function mergeHollows() {
+  let all = hollows();
+  while (all.length > HOLLOWS_KEPT && all[0].nextElementSibling === all[1]) {
+    const [a, b] = all;
+    const next = b.nextElementSibling;
+    const before = next ? next.getBoundingClientRect().top : null;
+    const merged = makeHollow(Number(a.dataset.from), Number(b.dataset.to),
+      [...a.dataset.rooms.split(','), ...b.dataset.rooms.split(',')].map(Number),
+      [...a.dataset.boxes.split(','), ...b.dataset.boxes.split(',')].map(Number));
+    // As tall as the two took together, gap between them and all.
+    const span = b.getBoundingClientRect().bottom - a.getBoundingClientRect().top;
+    if (Number.isFinite(span) && span > 0) merged.style.height = `${span}px`;
+    a.remove();
+    b.replaceWith(merged);
+    if (next) {
+      const drift = next.getBoundingClientRect().top - before;
+      if (Math.abs(drift) >= 0.5) merged.style.height = `${Math.max(0, parseFloat(merged.style.height) - drift)}px`;
+    }
+    all = hollows();
+  }
+}
+
+/** The hollow holding the chapter just before the first loaded, parted from those before it. Null if none. */
+function hollowBefore(first) {
+  const section = sectionFor(first);
+  const hollow = section?.previousElementSibling;
+  if (!hollow || !hollow.classList.contains('chapter-hollow') || Number(hollow.dataset.to) !== first - 1) return null;
+  if (Number(hollow.dataset.from) === first - 1) return hollow;
+  // Parted: the last chapter in it taken out on its own, at its own height; the rest stays, shorter by as much.
+  const rooms = hollow.dataset.rooms.split(',').map(Number);
+  const boxes = hollow.dataset.boxes.split(',').map(Number);
+  const room = rooms.pop();
+  const box = boxes.pop();
+  const rest = makeHollow(Number(hollow.dataset.from), first - 2, rooms, boxes);
+  rest.style.height = `${Math.max(0, parseFloat(hollow.style.height) - room)}px`;
+  const own = makeHollow(first - 1, first - 1, [room], [box]);
+  const before = section.getBoundingClientRect().top;
+  hollow.replaceWith(rest, own);
+  // The gap the stylesheet puts between the two now apart: taken from the rest, so the first loaded stays put.
+  const drift = section.getBoundingClientRect().top - before;
+  if (Math.abs(drift) >= 0.5) rest.style.height = `${Math.max(0, parseFloat(rest.style.height) - drift)}px`;
+  return own;
+}
+
+/** Hollows laid out at another width or type: their heights no longer hold. */
+function staleHollows() {
+  const key = layoutKey();
+  return hollows().some((hollow) => hollow.dataset.layout !== key);
+}
+
+/** All hollows let go. Kept (keep): the view moved up with what was under it, and what is held with it,
+ *  so that the text growing or shrinking under the reader is still put back (keepPlace). */
+function dropHollows({ keep = false } = {}) {
+  const gone = hollows();
+  if (!gone.length) return;
+  const first = keep ? sectionFor(state.loaded[0]) : null;
+  const was = first ? first.getBoundingClientRect().top : null;
+  for (const hollow of gone) hollow.remove();
+  if (!first || was === null) return;
+  const moved = first.getBoundingClientRect().top - was;
+  if (Math.abs(moved) >= 0.5) {
+    viewport.scrollTop += moved;
+    if (held) held.at = viewport.scrollTop;
+  }
+}
+
+/** The top of the view is in a hollow: nothing there to read or note. */
+function hollowAtTop() {
+  const first = sectionFor(state.loaded[0]);
+  if (!first || !first.previousElementSibling?.classList.contains('chapter-hollow')) return false;
+  return first.getBoundingClientRect().top > viewport.getBoundingClientRect().top + 1;
+}
+
+/** Which chapter a place in the hollows is: by their heights. Null if the place is not in one. */
+function chapterInHollows(y) {
+  for (const hollow of hollows()) {
+    const box = hollow.getBoundingClientRect();
+    if (y < box.top || y >= box.bottom) continue;
+    const rooms = hollow.dataset.rooms.split(',').map(Number);
+    let at = box.top;
+    for (let k = 0; k < rooms.length; k += 1) {
+      at += rooms[k];
+      if (y < at) return Number(hollow.dataset.from) + k;
+    }
+    return Number(hollow.dataset.to);
+  }
+  return null;
 }
 
 /** How many of the chapter's pictures have not arrived yet. */
@@ -1468,6 +1647,9 @@ function onScrolled() {
    * position just held on the way out.
    */
   if (!measurable()) return;
+
+  // The top of the view in a chapter read past and emptied: nothing to note until it is filled (quietSoon).
+  if (state.endless && hollowAtTop()) { quietSoon(); return; }
 
   // Gone to by Ch › or ‹: there, whatever moved on the way.
   arrive();
@@ -2018,6 +2200,13 @@ export function repaginate(opts = {}) {
     const atEnd = typeof opts.atEnd === 'boolean' ? opts.atEnd : endKept();
 
     requestAnimationFrame(() => {
+      /* Laid out anew (another size, face, width): the hollows' heights no longer hold. Let go, the
+       * view moved up with what was under it; the text's own growing or shrinking is then put back as
+       * it always is (keepPlace, held from before), not by the anchor, which counted the gap above the
+       * first chapter that went with them and set the view 51px off what was held -- and then nothing
+       * put the growing back: a new type size threw the page a chapter. */
+      const dropped = staleHollows();
+      if (dropped) dropHollows({ keep: true });
       relayout();
       estimateTotals();
       const after = anchorOffset(anchor, chapter);
@@ -2028,7 +2217,10 @@ export function repaginate(opts = {}) {
        * room gained shows more text above and below. */
       const shift = Number.isFinite(opts.viewTop) ? viewport.getBoundingClientRect().top - opts.viewTop : 0;
       if (atEnd) viewport.scrollTop = viewport.scrollHeight;
-      else if (after !== null) viewport.scrollTop = Math.max(0, after + within + shift);
+      else if (dropped) {
+        if (Math.abs(shift) >= 0.5) viewport.scrollTop += shift;
+        if (held) held.at = viewport.scrollTop;
+      } else if (after !== null) viewport.scrollTop = Math.max(0, after + within + shift);
       state.page = Math.round(viewport.scrollTop / viewportHeight());
       // The same place, kept: see show().
       if (after === null) state.anchor = currentAnchor();

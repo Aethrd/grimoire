@@ -1046,4 +1046,21 @@ await t('endless scroll: nothing above the screen changed while a finger is on i
   assert.match(src, /if \(trimPending\) \{\s*trimPending = false;\s*trimWindow\('start'\);[\s\S]{0,80}\}\s*extendIfNeeded\(\);/);
 });
 
+await t('endless scroll keeps chapters read past as their room: filled again where they were, let go when the type changes, nothing noted from one', async () => {
+  // Measured in Chromium: read forward and back with a finger, no skip; a new type size kept the line read; the rail far up opened the chapter there.
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../app/src/main/assets/www/js/reader.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../app/src/main/assets/www/css/app.css', import.meta.url), 'utf8');
+  // Dropped off the top: emptied in its place, not taken away.
+  assert.match(src, /\/\/ Not taken away: emptied, its room kept \(hollowOut\) -- nothing below it moves\.\s*hollowOut\(section, index\);\s*releaseSection\(index\);/);
+  // Filled again where it was, held at least as tall.
+  assert.match(src, /const hollow = hollowBefore\(first\);[\s\S]{0,500}section\.style\.minHeight = `\$\{box\}px`;\s*\}?\s*hollow\.replaceWith\(section\);/);
+  // Laid out anew: let go, the view and the place held kept.
+  assert.match(src, /const dropped = staleHollows\(\);\s*if \(dropped\) dropHollows\(\{ keep: true \}\);/);
+  // Nothing noted with the top of the view in one.
+  assert.match(src, /if \(state\.endless && hollowAtTop\(\)\) \{ quietSoon\(\); return; \}/);
+  // Nothing drawn in one, nothing inside it laid out.
+  assert.match(css, /\.page-flow \.chapter\.chapter-hollow \{[^}]*contain: strict;[^}]*visibility: hidden;/);
+});
+
 console.log(`\n${pass} assertions passed`);

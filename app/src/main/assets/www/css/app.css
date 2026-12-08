@@ -452,6 +452,9 @@ section.block > h2 { margin-top: 18px; }
 
 /* One per chapter in the DOM. In endless mode several are present at once. */
 .chapter { display: block; }
+/* A chapter read past in endless scroll: emptied, its room kept (reader.js, hollowOut) -- exactly its
+   height, nothing inside it to lay out, nothing drawn. */
+.page-flow .chapter.chapter-hollow { box-sizing: border-box; padding: 0; border: 0; overflow: hidden; contain: strict; visibility: hidden; }
 .page-flow.scrolling .chapter + .chapter { margin-top: 2.5em; }
 /* A visible seam, so running into the next chapter is a fact rather than a
    surprise halfway down a paragraph. */
