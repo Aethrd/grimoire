@@ -2117,14 +2117,17 @@ public class WebBridge {
             + "}catch(x){}return 1;})()";
 
     /* The story's point `o` (CSS px into it) brought to the top of the screen -- the
-     * page scrolled, and any box it scrolls in -- and where it then is: its top, left,
+     * page scrolled, and any box it scrolls in, at once: never glided there, though the
+     * site's styles ask for smooth scrolling (measured mid-glide, the screen drawn was
+     * not where its lines were placed) -- and where it then is: its top, left,
      * width and foot on screen, the screen's height, its line height, the pixel ratio, whether its foot
      * is on screen (the end), and the script it is mostly in (for the recogniser). */
     private static final String STORY_AT = "(function(o){try{var e=window.__gStory;if(!e||!e.isConnected)return JSON.stringify({ok:0});"
             + "var r=e.getBoundingClientRect(),d=r.top+o;"
+            + "var J=function(x){x.style.setProperty('scroll-behavior','auto','important');};J(document.documentElement);if(document.body)J(document.body);"
             + "for(var a=e.parentElement;a&&Math.abs(d)>0.5;a=a.parentElement){var st=getComputedStyle(a).overflowY;"
-            + "if((st==='auto'||st==='scroll')&&a.scrollHeight>a.clientHeight){var b=a.scrollTop;a.scrollTop=b+d;d-=a.scrollTop-b;}}"
-            + "if(Math.abs(d)>0.5)window.scrollBy(0,d);r=e.getBoundingClientRect();"
+            + "if((st==='auto'||st==='scroll')&&a.scrollHeight>a.clientHeight){J(a);var b=a.scrollTop;a.scrollTop=b+d;d-=a.scrollTop-b;}}"
+            + "if(Math.abs(d)>0.5)window.scrollBy({top:d,left:0,behavior:'instant'});r=e.getBoundingClientRect();"
             + "var t=(e.textContent||'').slice(0,4000),k=0,j=0,h=0,l=0;"
             + "for(var i=0;i<t.length;i++){var c=t.charCodeAt(i);if(c>=0xAC00&&c<=0xD7AF)k++;else if(c>=0x3040&&c<=0x30FF)j++;"
             + "else if(c>=0x4E00&&c<=0x9FFF)h++;else if((c|32)>=97&&(c|32)<=122)l++;}"

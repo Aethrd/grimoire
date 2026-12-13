@@ -3822,6 +3822,9 @@ await t("a site's name stamped into its chapters is taken out; a site read in th
   // The reader's wait before reading comes first: OCR starts only from take(), never before the wait is out.
   assert.match(bridge, /if \(now < notBefore\) \{\s+main\.postDelayed\(this::poll, RENDER_POLL_MS\);\s+return;\s+\}\s+if \(settled \|\| now - startedAt >= limit\) \{\s+take\(\);/);
   assert.equal((bridge.match(/readStory\(this::copyPage\)/g) || []).length, 2);
+  // Scrolled to each screen at once, never glided (a site's smooth scrolling): lines placed where they were drawn.
+  assert.match(bridge, /J\(a\);var b=a\.scrollTop;a\.scrollTop=b\+d;/);
+  assert.match(bridge, /window\.scrollBy\(\{top:d,left:0,behavior:'instant'\}\)/);
   // Where the time went, sent back and said on the queue's waiting line.
   assert.match(bridge, /if \(ocrTimes != null\) result\.put\("ocrTime", ocrTimes\);/);
   assert.equal(web.ocrNote({ ms: 9812, fonts: 310, draw: 1204, read: 6120, screens: 12 }),
