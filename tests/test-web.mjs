@@ -2547,7 +2547,7 @@ await t('how far it has got and what it is doing now are told apart', async () =
   assert.match(appText, /Math\.min\(1, \(had \+ before \+ \(run\.delays\[at\] \? counts\?\.done \?\? 0 : 0\)\) \/ \(had \+ chapters\)\)/);
   const app = read('app/src/main/assets/www/js/app.js');
   assert.match(app, /<div class="job-activity" hidden><span class="job-tag"><\/span><span class="job-now"><\/span><\/div>/);
-  assert.match(app, /what\.textContent = `\$\{left\} s left \$\{now\.why \? `· \$\{now\.why\}` : 'of your delay'\}, then \$\{name\}`;/);
+  assert.match(app, /what\.textContent = `\$\{left\} s left \$\{now\.why \? `· \$\{now\.why\}` : 'of your delay'\}, then \$\{name\}\$\{now\.after \|\| ''\}`;/);
   assert.match(app, /if \(now !== undefined\) finish\.activity\(now\);/);
 });
 
@@ -3807,14 +3807,36 @@ await t("a site's name stamped into its chapters is taken out; a site read in th
   const bridge = read('app/src/main/java/com/grimoire/ereader/WebBridge.java');
   assert.match(bridge, /if \(ocr && there && !checkingAccess\) \{\s+if \(!ocrAuto\) \{ readStory\(this::copyPage\); return; \}/);
   assert.match(bridge, /if \(paragraphs\.isEmpty\(\) \|\| \(lastStory > 0 && read < lastStory \* OCR_MIN_SHARE\)\) \{/);
-  assert.match(bridge, /if \(!end && box\.bottom >= partH - Math\.max\(3, box\.height\(\) \* 0\.15f\)\) \{\s+cut = Math\.min\(cut, box\.top\);\s+continue;/);
+  assert.match(bridge, /if \(!end && box\.bottom >= partH - band \* dpr\) \{\s+cut = Math\.min\(cut, box\.top\);\s+continue;/);
+  // Screens overlap: a line read on the screen before is kept once; the foot's band left for the next.
+  assert.match(bridge, /if \(lineTop < ocrCovered - box\.height\(\) \/ dpr \* 0\.5f\) continue;/);
+  assert.match(bridge, /ocrCovered = Math\.max\(ocrCovered, base \+ \(end \? shown : Math\.min\(cut \/ dpr, shown - band\)\)\);/);
+  assert.match(bridge, /final float band = Math\.min\(overlap \/ 2, lineH \* 2\);/);
+  // The next screen taken while one is read -- one waiting at most; only the story's strip drawn.
+  assert.match(bridge, /if \(ocrInFlight >= 2\) ocrNext = next;\s+else next\.run\(\);/);
+  assert.match(bridge, /part = Bitmap\.createBitmap\(x1 - x0, y1 - y0, Bitmap\.Config\.ARGB_8888\);[\s\S]{0,200}canvas\.translate\(-x0, -y0\);\s+view\.draw\(canvas\);/);
+  assert.doesNotMatch(bridge, /Bitmap\.createBitmap\(w, h, Bitmap\.Config\.ARGB_8888\)/);
+  // Never ended while a screen is still being read.
+  assert.match(bridge, /private void ocrStop\(\) \{\s+ocrStopped = true;\s+ocrNext = null;\s+if \(ocrInFlight == 0\) ocrDone\(\);/);
+  assert.match(bridge, /\} else if \(ocrStopped && ocrInFlight == 0\) \{\s+ocrDone\(\);/);
+  // The reader's wait before reading comes first: OCR starts only from take(), never before the wait is out.
+  assert.match(bridge, /if \(now < notBefore\) \{\s+main\.postDelayed\(this::poll, RENDER_POLL_MS\);\s+return;\s+\}\s+if \(settled \|\| now - startedAt >= limit\) \{\s+take\(\);/);
+  assert.equal((bridge.match(/readStory\(this::copyPage\)/g) || []).length, 2);
+  // Where the time went, sent back and said on the queue's waiting line.
+  assert.match(bridge, /if \(ocrTimes != null\) result\.put\("ocrTime", ocrTimes\);/);
+  assert.equal(web.ocrNote({ ms: 9812, fonts: 310, draw: 1204, read: 6120, screens: 12 }),
+    ' · last OCR 9.8 s: 12 screens, reading 6.1 s, drawing 1.2 s, fonts 0.3 s');
+  assert.equal(web.ocrNote({ ms: 1500, screens: 1 }), ' · last OCR 1.5 s: 1 screen, reading 0.0 s, drawing 0.0 s, fonts 0.0 s');
+  assert.equal(web.ocrNote(null), '');
+  assert.equal(web.ocrNote({ ms: 0 }), '');
+  assert.match(read('app/src/main/assets/www/js/app.js'), /then \$\{name\}\$\{now\.after \|\| ''\}`;/);
   // Its fonts and its styles let in from anywhere (Fanqie's font is named in a stylesheet on its CDN),
   // and waited for before a screen is read.
   assert.match(bridge, /if \(job\.ocr && \(isFont\(request\) \|\| isStyle\(request\)\)\) return null;/);
-  assert.match(bridge, /fontsThen\(0, \(\) -> view\.evaluateJavascript\(OCR_PREPARE/);
+  assert.match(bridge, /fontsThen\(0, \(\) -> \{\s+ocrFontsMs = System\.currentTimeMillis\(\) - ocrBegan;\s+view\.evaluateJavascript\(OCR_PREPARE/);
   assert.match(bridge, /document\.fonts\.status!=='loaded'/);
   // The reading's time is time on the page: taken off the delay after it, as the stay to confirm is.
-  assert.match(bridge, /private void ocrDone\(Runnable then\) \{\s+if \(view == null\) return;\s+dwell \+= System\.currentTimeMillis\(\) - ocrBegan;/);
+  assert.match(bridge, /private void ocrDone\(\) \{\s+if \(view == null \|\| ocrThen == null\) return;\s+final Runnable then = ocrThen;\s+ocrThen = null;\s+ocrTotalMs = System\.currentTimeMillis\(\) - ocrBegan;\s+dwell \+= ocrTotalMs;/);
   assert.match(read('app/src/main/assets/www/js/web.js'), /lastEnd = Date\.now\(\) - dwell;/);
   assert.match(bridge, /\(c>=0xE000&&c<=0xF8FF\)\|\|c===0xFFFD/);
 });

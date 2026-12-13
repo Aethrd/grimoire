@@ -679,7 +679,9 @@ function fetchNative(method, url, { timeout = 90000, list = false, textOnly = fa
           resolve({ url: info.url || url, status: info.status, type: info.type || '', blob: new Blob([bytes], { type }),
             rendered: !!info.rendered, dwell: Math.max(0, Number(info.dwell) || 0),
             // How many lines were read by OCR and put in for the words as sent (0: none).
-            ocr: Math.max(0, Number(info.ocr) || 0) });
+            ocr: Math.max(0, Number(info.ocr) || 0),
+            // Where a chapter's reading by OCR went (ms): fonts, drawing, reading, all of it.
+            ...(info.ocrTime && typeof info.ocrTime === 'object' ? { ocrTime: info.ocrTime } : {}) });
         } catch (error) {
           reject(error);
         } finally {
@@ -3041,6 +3043,7 @@ export function pacer(fetchPage, { gap = 0, jitter = 0, stop = () => false, onWa
     // part of the wait, not added to it. Never more than the whole delay.
     let dwell = 0;
     let began = 0;
+    let ocrTime = null;
     try {
       if (lastEnd) {
         const times = Math.max(1, Number(scale()) || 1);
@@ -3055,14 +3058,24 @@ export function pacer(fetchPage, { gap = 0, jitter = 0, stop = () => false, onWa
       began = Date.now();
       const page = await fetchPage(url, options);
       dwell = Math.max(0, Number(page?.dwell) || 0);
+      ocrTime = page?.ocrTime || null;
       return page;
     } finally {
       lastEnd = Date.now() - dwell;
       // How long it took, from asking to answer (a failure too: it took the time).
-      if (began) onEnd?.(url, lastEnd + dwell - began, dwell);
+      if (began) onEnd?.(url, lastEnd + dwell - began, dwell, ocrTime);
       release();
     }
   };
+}
+
+/** Where the last chapter read by OCR spent its time, for the queue's note ('' if none). */
+export function ocrNote(time) {
+  const ms = Number(time?.ms);
+  if (!(ms > 0)) return '';
+  const s = (v) => `${(Math.max(0, Number(v) || 0) / 1000).toFixed(1)} s`;
+  const screens = Math.max(0, Math.round(Number(time.screens) || 0));
+  return ` · last OCR ${s(ms)}: ${screens} screen${screens === 1 ? '' : 's'}, reading ${s(time.read)}, drawing ${s(time.draw)}, fonts ${s(time.fonts)}`;
 }
 
 /** A pause cut short the moment `stop` says so (Pause & keep). */
@@ -3339,9 +3352,12 @@ export async function readPages(links, {
   };
   // Raised when the site says "too many requests" (see fetchAgain).
   let slower = 1;
+  let lastOcr = null;
   const paced = pacer(fetchPage, {
     gap, jitter, stop: () => pausing(), scale: () => slower,
-    onEnd: (url, ms, dwell) => {
+    onEnd: (url, ms, dwell, ocrTime) => {
+      // The last chapter read by OCR: where its time went, said while the delay runs.
+      if (ocrTime) lastOcr = ocrTime;
       if (!stats) return;
       stats.requests += 1;
       keepLatest(stats.times, ms);
@@ -3353,7 +3369,7 @@ export async function readPages(links, {
       const name = at >= 0 ? nameOf(links[at], at) : 'the next page';
       onProgress?.(Math.min(1, settled / links.length), Math.min(settled, links.length), links.length,
         `waiting ${Math.round(ms / 1000)} s (your delay) before ${name}…`,
-        { kind: 'wait', name, until: Date.now() + ms });
+        { kind: 'wait', name, until: Date.now() + ms, ...(lastOcr ? { after: ocrNote(lastOcr) } : {}) });
     },
   });
   let nextAt = 0;

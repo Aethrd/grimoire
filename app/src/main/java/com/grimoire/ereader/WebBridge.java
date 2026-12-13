@@ -420,6 +420,9 @@ public class WebBridge {
                 result.put("rendered", true);
                 result.put("dwell", job.dwell);
                 if (ocr) result.put("ocr", job.ocrLines);
+                // Where a chapter's reading by OCR went (ms), for the reader to see.
+                JSONObject ocrTimes = ocr ? job.ocrTimes() : null;
+                if (ocrTimes != null) result.put("ocrTime", ocrTimes);
                 result.put("path", ORIGIN + "/handoff/web/" + Uri.encode(safeId));
                 settle(id, true, result.toString());
             } catch (Exception e) {
@@ -1703,9 +1706,9 @@ public class WebBridge {
          * words are read as a person reads them: from the page as it shows.
          * The story is scrolled through a screen at a time, as a reader would;
          * each screen's part of it drawn into a picture and read on the phone
-         * (ML Kit, its models in the app: nothing sent anywhere). A line cut by
-         * the foot of a screen is left for the next, which starts at it, so no
-         * line is read in halves or twice. The lines are made into paragraphs
+         * (ML Kit, its models in the app: nothing sent anywhere), the next taken
+         * while it is. Screens overlap by a few lines: a line cut by the foot of
+         * one is whole on the next, and no line is read in halves or twice. The lines are made into paragraphs
          * by how they sit -- a wider gap, an indent, a line that stops short --
          * and put into the page in the story's place, so the chapter is read
          * from them as from any page. Slower: hence asked for, site by site.
@@ -1717,13 +1720,33 @@ public class WebBridge {
         private String ocrScript = "latin";
         /** The story's width on screen (CSS px): how far a full line reaches. */
         private float ocrWidth;
+        /* Where a chapter's reading went (ms), for the reader to see: waiting on the
+         * page's fonts, drawing screens, reading them, and all of it. */
+        private long ocrFontsMs, ocrDrawMs, ocrTotalMs;
+        private volatile long ocrReadMs;
+        /* Screens taken and not yet read: at most two -- one being read, the next
+         * taken meanwhile. Main thread only. */
+        private int ocrInFlight;
+        /** No more screens to take: the story's end, its limit, or the page gone. */
+        private boolean ocrStopped;
+        /** The next screen, waiting for the one being read to be done. */
+        private Runnable ocrNext;
+        private Runnable ocrThen;
+        /* The story (CSS px) as far as every line on it has been taken: a line above it,
+         * on the next screen (they overlap), was read on the one before. Read only on
+         * ocrReader, a screen at a time, in order. */
+        private float ocrCovered;
 
         private void readStory(Runnable then) {
             ocrBegan = System.currentTimeMillis();
-            fontsThen(0, () -> view.evaluateJavascript(OCR_PREPARE, (value) -> {
-                if (view == null) return;
-                ocrScreen(0f, then);
-            }));
+            ocrThen = then;
+            fontsThen(0, () -> {
+                ocrFontsMs = System.currentTimeMillis() - ocrBegan;
+                view.evaluateJavascript(OCR_PREPARE, (value) -> {
+                    if (view == null) return;
+                    ocrScreen(0f);
+                });
+            });
         }
 
         /* The page's fonts loaded before a screen is read -- a scrambled text drawn in a
@@ -1739,8 +1762,11 @@ public class WebBridge {
             });
         }
 
-        /** The story from `offset` (CSS pixels into it) at the top of the screen, drawn and read. */
-        private void ocrScreen(final float offset, final Runnable then) {
+        /* A screen of the story taken: scrolled to, drawn, and handed to be read -- the
+         * next scrolled to and drawn while it is, so the two overlap (one waiting at most).
+         * Screens overlap by a few lines: a line cut by a screen's foot is whole on the
+         * next, and a line read on both is kept once (by where it is in the story). */
+        private void ocrScreen(final float offset) {
             if (view == null) return;
             view.evaluateJavascript(STORY_AT.replace("__O__", String.valueOf(offset)), (value) -> {
                 if (view == null) return;
@@ -1751,21 +1777,21 @@ public class WebBridge {
                 } catch (Exception e) {
                     at = new JSONObject();
                 }
-                if (at.optInt("ok") != 1) { ocrDone(then); return; }
+                if (at.optInt("ok") != 1) { ocrStop(); return; }
                 final JSONObject where = at;
                 if (ocrScreens == 0) {
                     ocrScript = where.optString("script", "latin");
                     ocrWidth = (float) where.optDouble("width", 0);
                 }
                 // A moment for the screen to be drawn where it was scrolled to.
-                main.postDelayed(() -> ocrCapture(offset, where, then), OCR_SETTLE_MS);
+                main.postDelayed(() -> ocrCapture(offset, where), OCR_SETTLE_MS);
             });
         }
 
-        private void ocrCapture(final float offset, final JSONObject at, final Runnable then) {
+        private void ocrCapture(final float offset, final JSONObject at) {
             if (view == null) return;
             final int w = view.getWidth(), h = view.getHeight();
-            if (w <= 0 || h <= 0) { ocrDone(then); return; }
+            if (w <= 0 || h <= 0) { ocrStop(); return; }
             final float dpr = (float) at.optDouble("dpr", 1);
             final float top = (float) at.optDouble("top", 0);
             final float bottom = (float) at.optDouble("bottom", 0);
@@ -1774,78 +1800,115 @@ public class WebBridge {
             int x1 = clamp(Math.round(((float) at.optDouble("left", 0) + (float) at.optDouble("width", 0)) * dpr), x0 + 1, w);
             int y0 = clamp(Math.round(Math.max(0, top) * dpr), 0, h - 1);
             int y1 = clamp(Math.round(Math.min(bottom, (float) at.optDouble("vh", h / dpr)) * dpr), y0 + 1, h);
-            if (y1 - y0 < 8 || x1 - x0 < 8) { ocrDone(then); return; }
+            if (y1 - y0 < 8 || x1 - x0 < 8) { ocrStop(); return; }
             final Bitmap part;
+            long drawBegan = System.currentTimeMillis();
             try {
-                Bitmap screen = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                Canvas canvas = new Canvas(screen);
+                // Only the story's strip drawn: a picture the size of what is read, not the screen.
+                part = Bitmap.createBitmap(x1 - x0, y1 - y0, Bitmap.Config.ARGB_8888);
+                Canvas canvas = new Canvas(part);
                 canvas.drawColor(android.graphics.Color.WHITE);
+                canvas.translate(-x0, -y0);
                 view.draw(canvas);
-                part = Bitmap.createBitmap(screen, x0, y0, x1 - x0, y1 - y0);
-                if (part != screen) screen.recycle();
             } catch (Throwable e) {
                 Log.w(TAG, "Could not draw the page to read it", e);
-                ocrDone(then);
+                ocrStop();
                 return;
             }
+            ocrDrawMs += System.currentTimeMillis() - drawBegan;
             ocrScreens++;
             final int partH = y1 - y0;
+            final float shown = partH / dpr;
             // Where in the story the picture's top row is (CSS px): the offset asked for,
             // or further on where the page could not be scrolled that far (its foot).
             final float base = offset + (Math.max(0, top) - top);
+            /* Screens overlap by a few of the story's lines (never most of the screen); a line
+             * in the foot's band -- half that -- is left for the next screen, where it is whole:
+             * one cut by the foot, or one the recogniser passed over there, is never lost. */
+            final float lineH = (float) Math.max(16, at.optDouble("line", 24));
+            final float overlap = Math.min(shown * 0.4f, Math.max(96f, lineH * 4));
+            final float band = Math.min(overlap / 2, lineH * 2);
+            ocrInFlight++;
             ocrReader.execute(() -> {
-                float next = -1;
+                long readBegan = System.currentTimeMillis();
                 try {
                     Text text = Tasks.await(recogniser(ocrScript).process(InputImage.fromBitmap(part, 0)),
                             OCR_SCREEN_MS, TimeUnit.MILLISECONDS);
                     float cut = Float.MAX_VALUE;
-                    int seen = 0;
+                    List<float[]> boxes = new ArrayList<>();
+                    List<String> texts = new ArrayList<>();
                     for (Text.TextBlock block : text.getTextBlocks()) {
                         for (Text.Line line : block.getLines()) {
                             Rect box = line.getBoundingBox();
                             if (box == null || line.getText().trim().isEmpty()) continue;
-                            seen++;
-                            // Touching the foot of a screen the story goes on past: cut, read next time.
-                            if (!end && box.bottom >= partH - Math.max(3, box.height() * 0.15f)) {
+                            // In the foot's band of a screen the story goes on past: whole on the next.
+                            if (!end && box.bottom >= partH - band * dpr) {
                                 cut = Math.min(cut, box.top);
                                 continue;
                             }
-                            synchronized (ocrBoxes) {
-                                ocrBoxes.add(new float[]{base + box.top / dpr, base + box.bottom / dpr, box.left / dpr, box.right / dpr});
-                                ocrTexts.add(line.getText());
-                            }
+                            float lineTop = base + box.top / dpr;
+                            // Above where the screen before was read to: read there already.
+                            if (lineTop < ocrCovered - box.height() / dpr * 0.5f) continue;
+                            boxes.add(new float[]{lineTop, base + box.bottom / dpr, box.left / dpr, box.right / dpr});
+                            texts.add(line.getText());
                         }
                     }
-                    if (!end) {
-                        float shown = partH / dpr;
-                        float advance = cut < Float.MAX_VALUE ? cut / dpr : shown;
-                        // Never stuck: a screen with only a cut line (or nothing) moves on most of a screen.
-                        if (advance < shown * 0.25f) advance = seen == 0 ? shown * 0.9f : Math.max(advance, shown * 0.25f);
-                        next = base + advance;
+                    synchronized (ocrBoxes) {
+                        ocrBoxes.addAll(boxes);
+                        ocrTexts.addAll(texts);
                     }
+                    ocrCovered = Math.max(ocrCovered, base + (end ? shown : Math.min(cut / dpr, shown - band)));
                 } catch (Exception e) {
                     Log.w(TAG, "Could not read a screen of the page", e);
                 } finally {
                     part.recycle();
+                    ocrReadMs += System.currentTimeMillis() - readBegan;
                 }
-                final float go = next;
-                main.post(() -> {
-                    boolean over = System.currentTimeMillis() - ocrBegan > OCR_MAX_MS || ocrScreens >= OCR_MAX_SCREENS;
-                    if (go < 0 || over) ocrDone(then);
-                    else ocrScreen(go, then);
-                });
+                main.post(this::ocrScreenRead);
             });
+            boolean over = System.currentTimeMillis() - ocrBegan > OCR_MAX_MS || ocrScreens >= OCR_MAX_SCREENS;
+            if (end || over) { ocrStop(); return; }
+            // On by a screen, less the overlap.
+            final float go = Math.max(base + shown - overlap, offset + shown * 0.5f);
+            Runnable next = () -> ocrScreen(go);
+            if (ocrInFlight >= 2) ocrNext = next;
+            else next.run();
+        }
+
+        /** A screen read: the next one taken, if it was waiting; done, once the last is read. */
+        private void ocrScreenRead() {
+            ocrInFlight--;
+            if (view == null) return;
+            if (ocrNext != null) {
+                Runnable next = ocrNext;
+                ocrNext = null;
+                next.run();
+            } else if (ocrStopped && ocrInFlight == 0) {
+                ocrDone();
+            }
+        }
+
+        /** No more screens: done once those taken are read. */
+        private void ocrStop() {
+            ocrStopped = true;
+            ocrNext = null;
+            if (ocrInFlight == 0) ocrDone();
         }
 
         /** The lines read, made into paragraphs and put in the story's place; then on. */
-        private void ocrDone(Runnable then) {
-            if (view == null) return;
-            dwell += System.currentTimeMillis() - ocrBegan;
+        private void ocrDone() {
+            if (view == null || ocrThen == null) return;
+            final Runnable then = ocrThen;
+            ocrThen = null;
+            ocrTotalMs = System.currentTimeMillis() - ocrBegan;
+            dwell += ocrTotalMs;
             List<String> paragraphs;
             synchronized (ocrBoxes) {
                 paragraphs = paragraphsOf(ocrBoxes, ocrTexts, ocrScript, ocrWidth);
                 ocrLines = ocrTexts.size();
             }
+            Log.i(TAG, "OCR: " + ocrScreens + " screens in " + ocrTotalMs + " ms (fonts " + ocrFontsMs
+                    + ", drawing " + ocrDrawMs + ", reading " + ocrReadMs + ")");
             /* Kept only if it read about as much as the page holds: far less is the reading
              * gone wrong (a screen drawn blank, a font it could not make out), and then the
              * words as sent stay -- garbled, perhaps, but not a chapter quietly cut short. */
@@ -1861,6 +1924,21 @@ public class WebBridge {
             view.evaluateJavascript(STORY_PUT.replace("__P__", list.toString()), (value) -> then.run());
         }
 
+        /** Where the reading went, for the reader: null if it was not read by OCR. */
+        JSONObject ocrTimes() {
+            if (ocrScreens == 0) return null;
+            JSONObject t = new JSONObject();
+            try {
+                t.put("ms", ocrTotalMs);
+                t.put("fonts", ocrFontsMs);
+                t.put("draw", ocrDrawMs);
+                t.put("read", ocrReadMs);
+                t.put("screens", ocrScreens);
+            } catch (JSONException ignored) {
+                return null;
+            }
+            return t;
+        }
         void finish() {
             if (done.getCount() == 0) return;
             if (view != null) {
@@ -2040,7 +2118,7 @@ public class WebBridge {
 
     /* The story's point `o` (CSS px into it) brought to the top of the screen -- the
      * page scrolled, and any box it scrolls in -- and where it then is: its top, left,
-     * width and foot on screen, the screen's height, the pixel ratio, whether its foot
+     * width and foot on screen, the screen's height, its line height, the pixel ratio, whether its foot
      * is on screen (the end), and the script it is mostly in (for the recogniser). */
     private static final String STORY_AT = "(function(o){try{var e=window.__gStory;if(!e||!e.isConnected)return JSON.stringify({ok:0});"
             + "var r=e.getBoundingClientRect(),d=r.top+o;"
@@ -2052,7 +2130,8 @@ public class WebBridge {
             + "else if(c>=0x4E00&&c<=0x9FFF)h++;else if((c|32)>=97&&(c|32)<=122)l++;}"
             + "var n=k+j+h+l||1,g=(document.documentElement.lang||'').slice(0,2).toLowerCase();"
             + "var sc=k/n>0.1||g==='ko'?'korean':j/n>0.02||g==='ja'?'japanese':h/n>0.2||g==='zh'?'chinese':'latin';"
-            + "return JSON.stringify({ok:1,top:r.top+o,left:r.left,width:r.width,bottom:r.bottom,vh:innerHeight,"
+            + "var cs=getComputedStyle(e),lh=parseFloat(cs.lineHeight)||parseFloat(cs.fontSize)*1.5||24;"
+            + "return JSON.stringify({ok:1,top:r.top+o,left:r.left,width:r.width,bottom:r.bottom,vh:innerHeight,line:lh,"
             + "dpr:window.devicePixelRatio||1,end:r.bottom<=innerHeight+1?1:0,script:sc});"
             + "}catch(x){return JSON.stringify({ok:0});}})(__O__)";
 

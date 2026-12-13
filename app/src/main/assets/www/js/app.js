@@ -3888,7 +3888,8 @@ export const progress = (() => {
         if (now.kind === 'wait') {
           const left = Math.max(0, Math.ceil((now.until - Date.now()) / 1000));
           tag.textContent = 'Waiting';
-          what.textContent = `${left} s left ${now.why ? `· ${now.why}` : 'of your delay'}, then ${name}`;
+          // After the delay's own words: where the last chapter read by OCR spent its time (web.js, ocrNote).
+          what.textContent = `${left} s left ${now.why ? `· ${now.why}` : 'of your delay'}, then ${name}${now.after || ''}`;
         } else if (now.kind === 'retry') {
           tag.textContent = `Try ${now.attempt} of ${now.of}`;
           what.textContent = `${name}${took()}${now.reason ? ` · last time: ${now.reason}` : ''}`;
