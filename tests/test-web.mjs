@@ -1907,6 +1907,57 @@ ${body}
   });
 }
 
+/* ── We Tried TLS: its list from its own API ──────────────────────────── */
+{
+  const SERIES = 'https://wetriedtls.com/series/regression-is-too-much';
+  const API = 'https://api.wetriedtls.com';
+  // 460 chapters, 0 to 459, 200 a page here (the app asks 500; a page the API gives smaller is read on).
+  const chapter = (n) => ({ id: 9000 + n, chapter_slug: `chapter-${n}`, chapter_name: `Chapter ${n}`, chapter_title: n === 1 ? 'The Knight&#8217;s Return' : '',
+    index: `${n}.0`, price: 0, series: { series_slug: 'regression-is-too-much', id: 77 } });
+  const page = (p, per = 200, total = 460) => JSON.stringify({ meta: { total, per_page: per, current_page: p, last_page: Math.ceil(total / per) },
+    data: Array.from({ length: Math.max(0, Math.min(per, total - (p - 1) * per)) }, (_, i) => chapter((p - 1) * per + i)) });
+  const json = (url, text) => ({ url, status: 200, type: 'application/json', blob: new Blob([text], { type: 'application/json' }) });
+  const site = (asked, { list = page } = {}) => async (url, options = {}) => {
+    asked.push({ url, referer: options.referer || '', list: !!options.list });
+    if (url === `${API}/series/regression-is-too-much`) return json(url, JSON.stringify({ id: 77, title: 'Regression Is Too Much', author: '작가 | Writer', thumbnail: 'https://media.reaperscans.net/file/x/cover.png' }));
+    const m = /\/chapters\/77\?page=(\d+)&perPage=500&order=asc$/.exec(url);
+    if (m) return json(url, list(Number(m[1])));
+    throw new Error(`not asked for: ${url}`);
+  };
+
+  await t('We Tried TLS: a series\' chapters are read from the API its page asks -- every page, oldest first, each the chapter\'s own page', async () => {
+    const asked = [];
+    const found = await web.findLinks([SERIES], { fetchPage: site(asked), listGap: 0 });
+    assert.equal(found.links.length, 460);
+    assert.equal(found.links[0].url, 'https://wetriedtls.com/series/regression-is-too-much/chapter-0');
+    assert.equal(found.links[459].url, 'https://wetriedtls.com/series/regression-is-too-much/chapter-459');
+    assert.equal(found.links[1].text, 'Chapter 1: The Knight’s Return');
+    assert.equal(found.links[2].text, 'Chapter 2');
+    assert.deepEqual([found.title, found.author, found.cover], ['Regression Is Too Much', '작가 | Writer', 'https://media.reaperscans.net/file/x/cover.png']);
+    assert.equal(found.failed.length, 0);
+    // The series once, then its chapters a page at a time to the last the API names -- as lists, from the series page.
+    assert.deepEqual(asked.map((a) => a.url), [`${API}/series/regression-is-too-much`,
+      `${API}/chapters/77?page=1&perPage=500&order=asc`, `${API}/chapters/77?page=2&perPage=500&order=asc`, `${API}/chapters/77?page=3&perPage=500&order=asc`]);
+    assert.ok(asked.every((a) => a.referer === SERIES && a.list));
+    assert.equal(web.likelyChapters(found.links, SERIES).size, 460);
+  });
+
+  await t('We Tried TLS: a list that is not a list is said, not taken for a book; its chapter pages, and other sites, are read as before', async () => {
+    const found = await web.findLinks([SERIES], { fetchPage: site([], { list: () => '<html>Just a moment…</html>' }), listGap: 0 });
+    assert.equal(found.links.length, 0);
+    assert.match(found.failed[0].reason, /did not come back as a list/);
+    const none = await web.findLinks([SERIES], { fetchPage: site([], { list: () => JSON.stringify({ meta: { last_page: 1 }, data: [] }) }), listGap: 0 });
+    assert.match(none.failed[0].reason, /came back empty/);
+    assert.equal(web.wetriedSeries(`${SERIES}/`), 'regression-is-too-much');
+    assert.equal(web.wetriedSeries(`${SERIES}?tab=chapters`), 'regression-is-too-much');
+    for (const url of [`${SERIES}/chapter-3`, 'https://other.example/series/regression-is-too-much', 'https://wetriedtls.com/']) assert.equal(web.wetriedSeries(url), null, url);
+    // A row without a usable address is passed over, not made into one.
+    const rows = web.wetriedRows(JSON.stringify({ data: [{ chapter_slug: '../x', chapter_name: 'Bad' }, { chapter_slug: 'chapter-1', chapter_name: 'Chapter 1' }] }), 'regression-is-too-much');
+    assert.deepEqual(rows.rows.map((r) => r.url), ['https://wetriedtls.com/series/regression-is-too-much/chapter-1']);
+    assert.equal(rows.pages, 0);
+  });
+}
+
 /* ── Pause & keep ─────────────────────────────────────────────────────── */
 
 await t('a download paused by hand keeps the chapters under way and leaves the rest', async () => {
@@ -3507,12 +3558,21 @@ ${Array.from({ length: 10 }, (_, i) => `<li><a href="https://k.example/b/ep-${41
   const answer = await web.pickSite('https://k.example/b');
   assert.equal(answer.links.length, 5);
   assert.equal(answer.title, '악은 삶을 바란다 - BOOKKOR');
+  assert.equal(answer.cover, '');
+  // The site's cover, from the page picked on (WebBridge COVER): a web address, or none.
+  window.GrimoireWeb = { pickFromSite: (id) => setTimeout(() => web.settleWeb(id, true, JSON.stringify({ url: 'https://k.example/b', title: 'B', links: picked, cover: 'https://k.example/c.jpg' })), 0) };
+  assert.equal((await web.pickSite('https://k.example/b')).cover, 'https://k.example/c.jpg');
+  window.GrimoireWeb = { pickFromSite: (id) => setTimeout(() => web.settleWeb(id, true, JSON.stringify({ url: 'https://k.example/b', title: 'B', links: picked, cover: 'javascript:alert(1)' })), 0) };
+  assert.equal((await web.pickSite('https://k.example/b')).cover, '');
+  assert.match(java, /view\.evaluateJavascript\(COVER, \(cover\) -> finishShown\(picked, title, listed, cover\)\)/);
+  assert.match(java, /if \(c instanceof String && !\(\(String\) c\)\.isEmpty\(\)\) result\.put\("cover", c\);/);
   window.GrimoireWeb = { pickFromSite: (id) => setTimeout(() => web.settleWeb(id, true, JSON.stringify({ url: 'https://k.example/b' })), 0) };
   assert.deepEqual((await web.pickSite('https://k.example/b')).links, []);
   delete window.GrimoireWeb;
   const app = read('app/src/main/assets/www/js/app.js');
   assert.match(app, /\} else if \(el\('web-pick'\)\?\.checked && web\.canPickSite\(\)\) \{/);
   assert.match(app, /title = picked\.title\.split\(\/\\s\+\[\|\\-–—·\]\\s\+\/\)\[0\] \|\| picked\.title;/);
+  assert.match(app, /cover = picked\.cover \|\| '';/);
   assert.match(java, /boolean closeShownIfOpen\(\) \{\s+if \(shown == null\) return false;\s+\/\/[^\n]*\n\s+shownPicking = false;/);
   // The pages made here closed, their timers with them.
   for (const each of [w, w2, w3, rw, counted, still, odd]) each.close();

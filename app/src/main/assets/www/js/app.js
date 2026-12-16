@@ -12366,6 +12366,8 @@ async function findWebLinks() {
       pickListed = picked.listed || [];
       // The page's title, less the site's name after it ("Book - Site").
       title = picked.title.split(/\s+[|\-–—·]\s+/)[0] || picked.title;
+      // The site's picture of the book, from the page picked on: "The site's cover" is it.
+      cover = picked.cover || '';
     } else {
       button.textContent = 'Finding…';
       const found = await web.findLinks(addresses, {

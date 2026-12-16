@@ -266,6 +266,76 @@ async function novelpiaList(address, fetchPage, { maxPages, stopped, onPage }) {
   return out;
 }
 
+/* ── We Tried TLS: its list, as its page asks for it ─────────────────────
+ *
+ * wetriedtls.com draws a series' chapters in its script, a page of them at a
+ * time, from its own API (api.wetriedtls.com): the series page as the browser
+ * showed it held one page of the list, and "Find chapters" missed the rest --
+ * 460 chapters, a few dozen found. Here the list is asked for as the page asks
+ * for it, at the pace every list page is asked for: the series (its number,
+ * title, author, cover), then its free chapters, page by page to the last the
+ * API names, oldest first -- each the chapter's own page on the site,
+ * /series/<series>/<chapter>, as a reader opens it. Chapters the site sells
+ * are not listed: they cannot be read without paying the site.
+ * wetriedtls.com's series pages only: every other site, and its chapter pages,
+ * as before.
+ */
+const WETRIED_SERIES = /^https?:\/\/(?:www\.)?wetriedtls\.com\/series\/([a-z0-9][a-z0-9-]*)\/?(?:[?#].*)?$/i;
+const WETRIED_API = 'https://api.wetriedtls.com';
+const WETRIED_PER_PAGE = 500;
+/** Its names as the API gives them, entities and all ("&#8217;"): as text. */
+const decodeEntities = (text) => (/&(?:#\d+|#x[0-9a-f]+|[a-z]+);/i.test(text)
+  ? parseHtml(`<p>${text.replace(/</g, '&lt;')}</p>`).body?.textContent || text : text);
+export const wetriedSeries = (url) => WETRIED_SERIES.exec(String(url || ''))?.[1]?.toLowerCase() || null;
+
+/** One page of We Tried TLS's chapters, as its API answers: { rows, pages } (pages 0: not said). */
+export function wetriedRows(json, series) {
+  let root = null;
+  try { root = JSON.parse(json); } catch { root = null; }
+  if (!root || !Array.isArray(root.data)) throw new Error('its list of chapters did not come back as a list');
+  const rows = [];
+  for (const c of root.data) {
+    const slug = String(c?.chapter_slug || '').trim();
+    const own = String(c?.series?.series_slug || series || '').trim();
+    if (!/^[a-z0-9][a-z0-9.-]*$/i.test(slug) || !/^[a-z0-9][a-z0-9-]*$/i.test(own)) continue;
+    const name = tidy(String(c.chapter_name || ''));
+    const title = tidy(decodeEntities(String(c.chapter_title || '')));
+    rows.push({ url: `https://wetriedtls.com/series/${own}/${slug}`, text: name && title ? `${name}: ${title}` : (name || title) });
+  }
+  const last = Number(root.meta?.last_page);
+  return { rows, pages: Number.isFinite(last) && last >= 1 ? Math.floor(last) : 0 };
+}
+
+async function wetriedList(address, fetchPage, { maxPages, stopped, onPage }) {
+  const series = wetriedSeries(address);
+  const out = { links: [], title: '', author: '', cover: '' };
+  const textOf = async (page) => decodePage(await bytesOf(page.blob), page.type);
+  // The series, as its page asks for it: its number, and its title, author and cover.
+  const about = JSON.parse(await textOf(await fetchPage(`${WETRIED_API}/series/${series}`, { list: true, referer: address })));
+  const id = Number(about?.id);
+  if (!Number.isInteger(id) || id <= 0) throw new Error('the site did not say which series that is');
+  out.title = tidy(decodeEntities(String(about.title || '')));
+  out.author = tidy(decodeEntities(String(about.author || '')));
+  if (/^https?:\/\//i.test(String(about.thumbnail || ''))) out.cover = String(about.thumbnail).trim();
+  const seen = new Set();
+  let pages = 1;
+  for (let at = 1; at <= pages && at <= maxPages && !stopped(); at += 1) {
+    onPage?.(at, pages);
+    const page = await fetchPage(`${WETRIED_API}/chapters/${id}?page=${at}&perPage=${WETRIED_PER_PAGE}&order=asc`, { list: true, referer: address });
+    const got = wetriedRows(await textOf(page), series);
+    if (at === 1 && got.pages > 1) pages = got.pages;
+    let fresh = 0;
+    for (const row of got.rows) {
+      if (seen.has(row.url)) continue;
+      seen.add(row.url);
+      out.links.push({ ...row, chrome: false, kind: null });
+      fresh += 1;
+    }
+    if (!fresh) break;   // a page with nothing new: the list has ended
+  }
+  return out;
+}
+
 /* ── pages built by script ────────────────────────────────────────────
  *
  * Some sites send an empty frame and build the page in the browser: the
@@ -594,7 +664,9 @@ export function pickSite(url) {
           .map((link) => ({ url: String(link.url).replace(/#.*$/, ''), text: azureName(String(link.url), withoutWhen(tidy(String(link.text || '')))) }));
         // Every chapter the page listed, picked or not: what a pick left out is told by them.
         const listed = (Array.isArray(answer.listed) ? answer.listed : []).map((text) => withoutWhen(tidy(String(text || '')))).filter(Boolean);
-        resolve({ url: answer.url || url, title: tidy(String(answer.title || '')), links, listed });
+        // The site's cover, as the page gives a link preview (WebBridge COVER): a web address or none.
+        const cover = /^https?:\/\//i.test(String(answer.cover || '')) ? String(answer.cover) : '';
+        resolve({ url: answer.url || url, title: tidy(String(answer.title || '')), links, listed, cover });
       },
     });
     try {
@@ -2137,6 +2209,28 @@ export async function findLinks(addresses, {
         cover ||= got.cover;
         pagesRead += 1;
         if (!got.links.length) failed.push({ address, reason: 'its list of chapters came back empty (signed in to Novelpia in the app?)' });
+      } catch (error) {
+        failed.push({ address, reason: error.message || String(error) });
+      }
+      continue;
+    }
+    // We Tried TLS's series page: its list as its page asks for it (see wetriedList).
+    if (wetriedSeries(address)) {
+      try {
+        const got = await wetriedList(address, fetchPage, {
+          maxPages, stopped,
+          onPage: (page, pages) => onProgress?.(at / addresses.length, address, page, pages > 1 ? pages : 0),
+        });
+        for (const link of got.links) {
+          if (seen.has(link.url)) continue;
+          seen.set(link.url, link);
+          links.push(link);
+        }
+        title ||= got.title;
+        author ||= got.author;
+        cover ||= got.cover;
+        pagesRead += 1;
+        if (!got.links.length) failed.push({ address, reason: 'its list of chapters came back empty' });
       } catch (error) {
         failed.push({ address, reason: error.message || String(error) });
       }

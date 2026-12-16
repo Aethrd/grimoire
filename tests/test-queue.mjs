@@ -413,7 +413,7 @@ await t('picked in the site: a chapter passed over in the drag, and the page\'s 
   const fetchBefore = window.GrimoireWeb.fetch;
   const picked = [1, 2, 3, 4, 5, 7, 8].map((n) => ({ url: `https://pick.example/b/${n}`, text: `${n}화` }));
   const listed = Array.from({ length: 10 }, (_, i) => `${i + 1}화`);
-  window.GrimoireWeb.pickFromSite = (id, url) => setTimeout(() => web.settleWeb(id, true, JSON.stringify({ url, title: 'B', links: picked, listed })), 0);
+  window.GrimoireWeb.pickFromSite = (id, url) => setTimeout(() => web.settleWeb(id, true, JSON.stringify({ url, title: 'B', links: picked, listed, cover: 'https://pick.example/b/cover.jpg' })), 0);
   const address = document.getElementById('web-address');
   address.value = 'https://pick.example/b';
   address.dispatchEvent(new window.Event('input'));
@@ -436,6 +436,10 @@ await t('picked in the site: a chapter passed over in the drag, and the page\'s 
   await new Promise((r) => setTimeout(r, 80));
   const queued = (await store.settings()).webQueue.at(-1);
   assert.deepEqual([queued.name, queued.folder], ['B', 'From the web']);
+  // The site's cover, as the page picked on gives it: "The site's cover" has it, and the queued book too.
+  assert.equal(queued.cover, 'https://pick.example/b/cover.jpg');
+  assert.equal(document.getElementById('web-cover-site').getAttribute('aria-pressed'), 'true');
+  assert.doesNotMatch(document.getElementById('web-cover-note').textContent, /gave no picture/);
   document.getElementById('web-pick').checked = false;
   delete window.GrimoireWeb.pickFromSite;
   window.GrimoireWeb.fetch = fetchBefore;

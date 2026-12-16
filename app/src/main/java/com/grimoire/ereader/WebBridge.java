@@ -640,6 +640,12 @@ public class WebBridge {
             + "try{var k=JSON.parse(sessionStorage.getItem('__gPickKept')||'null');if(k&&k.listed)Object.keys(k.listed).forEach(function(key){(k.listed[key]||[]).forEach(function(n){if(!seen[n]){seen[n]=1;out.push(n);}});});}catch(x){}"
             + "here.forEach(function(n){if(!seen[n]){seen[n]=1;out.push(n);}});return JSON.stringify(out);}catch(e){return '[]';}})()";
 
+    /** The picture the shown page gives a link preview -- the site's cover, as a list
+     *  found by the app takes it (web.js, pageCover): '' if it gives none. */
+    private static final String COVER = "(function(){try{var m=document.querySelector('meta[property=\"og:image\"],meta[name=\"og:image\"],meta[name=\"twitter:image\"],meta[property=\"twitter:image\"]'),"
+            + "src=m&&m.getAttribute('content');if(!src){var l=document.querySelector('link[rel=\"image_src\"]');src=l&&l.getAttribute('href');}"
+            + "if(!src)return '';var u=new URL(src.trim(),location.href);return /^https?:$/.test(u.protocol)?u.href:'';}catch(e){return '';}})()";
+
     @SuppressLint("SetJavaScriptEnabled")
     private void openShown(final String id, final String address, final boolean pick) {
         main.post(() -> {
@@ -811,13 +817,14 @@ public class WebBridge {
             shownPicking = false;
             final String title = view.getTitle();
             view.evaluateJavascript(PICKED, (picked) ->
-                    view.evaluateJavascript(LISTED, (listed) -> finishShown(picked, title, listed)));
+                    view.evaluateJavascript(LISTED, (listed) ->
+                            view.evaluateJavascript(COVER, (cover) -> finishShown(picked, title, listed, cover))));
             return;
         }
-        finishShown(null, null, null);
+        finishShown(null, null, null, null);
     }
 
-    private void finishShown(String picked, String title, String listed) {
+    private void finishShown(String picked, String title, String listed, String cover) {
         String id = shownId;
         WebView view = shownView;
         String at = view != null && view.getUrl() != null ? view.getUrl() : null;
@@ -838,6 +845,13 @@ public class WebBridge {
                 if (listed != null) {
                     String names = listed.startsWith("\"") ? new org.json.JSONTokener(listed).nextValue().toString() : listed;
                     try { result.put("listed", new org.json.JSONArray(names)); } catch (JSONException ignored) { /* none */ }
+                }
+                // The site's cover, as the page gives it: "The site's cover" has a picture to be.
+                if (cover != null) {
+                    try {
+                        Object c = new org.json.JSONTokener(cover).nextValue();
+                        if (c instanceof String && !((String) c).isEmpty()) result.put("cover", c);
+                    } catch (JSONException ignored) { /* none */ }
                 }
             }
         } catch (JSONException ignored) { /* none picked */ }
