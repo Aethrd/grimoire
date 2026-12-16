@@ -79,6 +79,12 @@ await t('each day shaded against four hours of reading (or 62,400 words), not ag
   assert.notEqual(cell(4).style.getPropertyValue('--heat-c'), 'var(--grad-s0)');
   // A day with nothing: empty.
   assert.equal(cell(9).dataset.l, '0');
+  // Time in the app but not a page turned nor a word read (a book left open): grey, as a day not read.
+  await store.add('events', { bookId: book, day: day(8), at: at(8), pages: 0, words: 0, activeMs: 40 * 60000, chapters: 0 });
+  await minute();
+  assert.equal(cell(8).dataset.l, '0');
+  assert.equal(cell(8).style.getPropertyValue('--fill'), '');
+  assert.equal(cell(8).style.getPropertyValue('--heat-c'), '');
 });
 
 await t('the totals: the words in the books, each work once, apart from the words read', async () => {

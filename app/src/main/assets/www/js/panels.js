@@ -1768,7 +1768,11 @@ export async function openStats({ onOpen = null } = {}) {
   days.forEach((d, i) => {
     const key = store.dayKey(d.getTime());
     const day = byDay.get(key);
-    const fill = fillOf(day);
+    /* Read that day -- a page turned, or words read here or copied out -- or left grey,
+     * as it always was: a book left open, or opened and shut, turns no page and reads
+     * no word, and its time alone is not a day read. */
+    const read = (day?.words || 0) > 0 || (day?.pages || 0) > 0;
+    const fill = read ? fillOf(day) : 0;
     // A quarter of the way to a full day a level: 1 to 4, 0 for none read.
     const level = fill > 0 ? Math.max(1, Math.ceil(fill * 4)) : 0;
     const cell = document.createElement('i');
