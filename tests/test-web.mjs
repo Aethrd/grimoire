@@ -1907,6 +1907,23 @@ ${body}
   });
 }
 
+await t('bookkor: a page with its list of episodes and no chapter is never kept as a chapter -- read again; other sites, and real chapters, as before', async () => {
+  // As 47 of one book's 346 came: the book's name, "다음 회차 더 보기", and a line for each episode.
+  const list = ['리턴 투 플레이어', '다음 회차 더 보기', ...Array.from({ length: 46 }, (_, i) => `${46 - i}화${i % 7 === 3 ? '' : ' 리턴 투 플레이어'}`)].join(' ');
+  assert.equal(web.listOnly('https://024.bookkor.com/리턴-투-플레이어/1-ep-2', list), true);
+  assert.equal(web.listOnly('https://023.bookkor.com/x/1-ep-2', list.split(' ').join('\n')), true);
+  // Not bookkor: not judged here.
+  assert.equal(web.listOnly('https://other.example/x/1', list), false);
+  // A chapter -- even one naming episodes, even one with the list kept on its end -- is a chapter.
+  const story = Array.from({ length: 60 }, (_, i) => `세한은 ${i}번째로 고개를 돌렸다. 폭음이 ${i}층에서 울렸고, 민아는 대답하지 않았다.`).join(' ');
+  assert.equal(web.listOnly('https://024.bookkor.com/x/1-ep-2', story), false);
+  assert.equal(web.listOnly('https://024.bookkor.com/x/1-ep-2', `${story} ${list}`), false);
+  assert.equal(web.listOnly('https://024.bookkor.com/x/1-ep-2', `1화 2화 3화 4화 5화를 다시 읽었다. ${story}`), false);
+  // Thrown as a page whose chapter had not come: read again, more patiently, never kept.
+  const webJs = read('app/src/main/assets/www/js/web.js');
+  assert.match(webJs, /if \(listOnly\(page\.url, text\)\) throw Object\.assign\(new Error\('the page held only the site’s list of episodes — its chapter had not come'\), \{ notLoaded: true \}\);/);
+});
+
 /* ── We Tried TLS: its list from its own API ──────────────────────────── */
 {
   const SERIES = 'https://wetriedtls.com/series/regression-is-too-much';

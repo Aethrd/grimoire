@@ -2974,6 +2974,11 @@ export async function readPage(link, index, {
    * never comes, the download stops there, saying so. */
   const waitLine = waitScreen(body);
   if (waitLine) throw Object.assign(new Error(`the page still said “${waitLine}” — its chapter had not come`), { notLoaded: true });
+  /* bookkor, now and then for a run of chapters: the page with the site's list of
+   * episodes and no chapter at all -- kept, it was a chapter of "46화 …" lines (47 of
+   * one book's 346). Never kept: read again, more patiently, as a page still saying
+   * to wait is; if it never comes, the download stops there, saying so. */
+  if (listOnly(page.url, text)) throw Object.assign(new Error('the page held only the site’s list of episodes — its chapter had not come'), { notLoaded: true });
   // The site's own name stamped into the story ("heｔusｈｕ•cｏｍ", "和-图-书"): taken out.
   const marks = siteMarks(page.url, doc);
   if (marks) {
@@ -3175,6 +3180,21 @@ export function ocrNote(time) {
   const s = (v) => `${(Math.max(0, Number(v) || 0) / 1000).toFixed(1)} s`;
   const screens = Math.max(0, Math.round(Number(time.screens) || 0));
   return ` · last OCR ${s(ms)}: ${screens} screen${screens === 1 ? '' : 's'}, reading ${s(time.read)}, drawing ${s(time.draw)}, fonts ${s(time.fonts)}`;
+}
+
+/** bookkor's page with no chapter on it: its words, once the list of episodes ("다음 회차
+ *  더 보기", "46화 …") and the book's name are taken out, next to nothing. bookkor only. */
+const BOOKKOR = /(^|\.)bookkor\.com$/i;
+export function listOnly(url, text) {
+  if (!BOOKKOR.test(hostOf(url) || '')) return false;
+  const all = String(text || '');
+  const listed = (all.match(/\d+\s*화(?=\s|$)/g) || []).length;
+  if (listed < 5) return false;
+  /* What is left once the list is out -- each episode's "46화" and the "more" line --
+   * is the book's name over and over: a handful of words. A chapter, however it
+   * names other episodes, has hundreds of its own. */
+  const rest = all.replace(/다음\s*회차\s*더\s*보기/g, ' ').replace(/\d+\s*화(?=\s|$)/g, ' ').split(/\s+/).filter(Boolean);
+  return new Set(rest).size <= 12;
 }
 
 /** A pause cut short the moment `stop` says so (Pause & keep). */
