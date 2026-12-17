@@ -360,6 +360,9 @@ export function setKeepScrambled(test) { keepScrambled = typeof test === 'functi
 /** Which sites the reader has said to read by OCR, and how: 'auto', 'always', or null (app.js keeps them). */
 let ocrMode = () => null;
 export function setOcrMode(test) { ocrMode = typeof test === 'function' ? test : () => null; }
+/** Whether OCR reads two screens at once, on two of the phone's cores (app.js keeps it; on unless turned off). */
+let ocrTwo = () => true;
+export function setOcrTwo(test) { ocrTwo = typeof test === 'function' ? test : () => true; }
 /* Picture book (manga, webtoons): by site, the app's say (settings.pictureBookSites).
  * Its episodes are read for their pictures alone (readPicturePage). */
 let pictureBook = () => false;
@@ -769,6 +772,8 @@ function fetchNative(method, url, { timeout = 90000, list = false, textOnly = fa
       const listing = list ? (press ? `1:${Math.round(press.gap)}:${Math.round(press.jitter || 0)}` : '1') : null;
       // "x": read by OCR; "a": by OCR where the words as sent are garbled (see WebBridge).
       const reading = (ocr === 'always' ? 'x' : ocr === 'auto' ? 'a' : '')
+        // "d": two screens read at once (the reader's setting, for this device).
+        + ((ocr === 'always' || ocr === 'auto') && ocrTwo() !== false ? 'd' : '')
         // "@1500": left that long before it is looked at (the reader's wait before reading).
         + (readWait > 0 && !list ? `@${Math.round(readWait)}` : '');
       // "p": a picture book's episode, walked through for its pictures (see WebBridge PB_WALK).

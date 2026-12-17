@@ -1031,7 +1031,8 @@ function dataUrlToBlob(url) {
  * are passed over and this phone's own kept.
  */
 // exportRun too: the books an export cut off had saved, by this phone's numbers for them.
-export const DEVICE_SETTINGS = ['webQueue', 'queueRunning', 'webLeftovers', 'webStops', 'autoExport', 'autoBackup', 'exportRun', 'translateJobs', 'restoredAt', 'tidiedAt'];
+// ocrTwo: two screens read by OCR at once -- this device's to bear, not another's (a backup leaves it).
+export const DEVICE_SETTINGS = ['webQueue', 'queueRunning', 'webLeftovers', 'webStops', 'autoExport', 'autoBackup', 'exportRun', 'translateJobs', 'restoredAt', 'tidiedAt', 'ocrTwo'];
 const withoutDevice = (value) => Object.fromEntries(Object.entries(value || {}).filter(([key]) => !DEVICE_SETTINGS.includes(key)));
 
 export async function exportBackup() {

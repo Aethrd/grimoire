@@ -12909,6 +12909,9 @@ web.setPictureBook((host) => !!pictureBookSites[siteKey(host)]);
 let ocrSites = {};
 const OCR_MODES = [null, 'auto', 'always'];
 web.setOcrMode((host) => ocrSites[siteKey(host)] || null);
+// Two screens read at once by OCR: on unless turned off on this device (DEVICE_SETTINGS).
+let ocrTwo = true;
+web.setOcrTwo(() => ocrTwo);
 /* Sites whose scrambled text is kept as it comes, by the reader's say ("Download
  * anyway", on a book stopped for it): its scrambled characters show as gaps. Read
  * by OCR instead, once that is turned on for the site. */
@@ -12922,6 +12925,12 @@ function paintOcr() {
   button.disabled = !site;
   button.textContent = `OCR: ${mode || 'off'}`;
   button.setAttribute('aria-pressed', String(!!mode));
+  // Two screens at once: offered where OCR is on for the site.
+  const two = el('web-ocr-two-row');
+  if (two) {
+    two.hidden = !mode;
+    el('web-ocr-two').checked = ocrTwo;
+  }
   button.setAttribute('aria-label', site ? `OCR for ${site}: ${mode || 'off'}. Tap for ${OCR_MODES[(OCR_MODES.indexOf(mode) + 1) % OCR_MODES.length] || 'off'}.` : 'OCR: paste a site\u2019s address first');
 }
 
@@ -13082,6 +13091,12 @@ function wireWeb() {
       : mode === 'auto' ? `${site}: a chapter whose text comes out garbled is read by OCR instead. Its chapters are read in the browser.`
         : `${site}: chapters read as sent again, no OCR.`, 5000);
   };
+  el('web-ocr-two').addEventListener('change', () => {
+    ocrTwo = el('web-ocr-two').checked;
+    store.saveSettings({ ocrTwo }).catch(() => {});
+    toast(ocrTwo ? 'OCR reads two screens at once on this device: faster, working the phone harder.'
+      : 'OCR reads a screen at a time on this device: slower, easier on it.', 4000);
+  });
   el('web-queue').onclick = queueWeb;
   // Pick in the browser: only where the app can show a site; remembered.
   if (web.canPickSite()) el('web-pick-row').hidden = false;
@@ -13102,6 +13117,8 @@ function wireWeb() {
       ocrSites = Object.fromEntries(Object.entries({ ...settings.ocrSites, ...ocrSites }).filter(([, mode]) => OCR_MODES.includes(mode) && mode));
     }
     if (typeof settings.webPictures === 'boolean') webState.pictures = settings.webPictures;
+    ocrTwo = settings.ocrTwo !== false;
+    paintOcr();
     if (el('web-pick')) el('web-pick').checked = settings.webPick === true;
     loadQueue(settings);
     /* Each saved book number its book's, or let go of -- once the queue is

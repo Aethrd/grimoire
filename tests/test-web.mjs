@@ -3849,14 +3849,42 @@ await t("a site's name stamped into its chapters is taken out; a site read in th
   await web.download('https://www.auto.example/7.html').catch(() => {});
   await web.download('https://other.example/1.html').catch(() => {});
   assert.deepEqual(asked.map((a) => a[0]), ['render', 'fetch', 'render', 'fetch']);
+  // Two screens read at once ("d"), unless turned off on this device; never asked of a page not read by OCR.
+  assert.match(asked[0][2], /^\d+o?xd$/);
+  assert.match(asked[2][2], /^\d+o?ad$/);
+  asked.length = 0;
+  web.setOcrTwo(() => false);
+  await web.download('https://m.hetushu.com/book/4892/3626690.html').catch(() => {});
+  await web.download('https://www.auto.example/7.html').catch(() => {});
   assert.match(asked[0][2], /^\d+o?x$/);
-  assert.match(asked[2][2], /^\d+o?a$/);
+  assert.match(asked[1][2], /^\d+o?a$/);
+  web.setOcrTwo(null);
   web.setOcrMode(null);
+  asked.length = 0;
+  web.setReadInBrowser((host) => host.endsWith('hetushu.com'));
+  await web.download('https://m.hetushu.com/book/4892/3626690.html').catch(() => {});
+  web.setReadInBrowser(null);
+  assert.equal(asked.length, 1);
+  assert.match(asked[0][2], /^\d+o?$/, 'a page not read by OCR was asked to be read two at once');
   delete window.GrimoireWeb;
   const app = read('app/src/main/assets/www/js/app.js');
   assert.match(app, /web\.setReadInBrowser\(\(host\) => !!browserSites\[siteKey\(host\)\]\);/);
   assert.match(app, /store\.saveSettings\(\{ browserSites \}\)/);
   assert.match(app, /web\.setOcrMode\(\(host\) => ocrSites\[siteKey\(host\)\] \|\| null\);/);
+  // Two at once: this device's (never carried by a backup), on unless turned off, offered where OCR is on.
+  assert.ok(store.DEVICE_SETTINGS.includes('ocrTwo'));
+  assert.match(app, /ocrTwo = settings\.ocrTwo !== false;/);
+  assert.match(app, /two\.hidden = !mode;/);
+  const bridgeOcr = read('app/src/main/java/com/grimoire/ereader/WebBridge.java');
+  // The native side: "d" taken off before the OCR letter is read; screens on two lanes, each its own recogniser,
+  // put in in their order; at most three taken and not put in (two read, one waiting).
+  assert.match(bridgeOcr, /final boolean ocrTwo = asked\.endsWith\("d"\);\s+if \(ocrTwo\) asked = asked\.substring\(0, asked\.length\(\) - 1\);\s+\/\/ "x"/);
+  assert.match(bridgeOcr, /final int lane = ocrTwo \? index % 2 : 0;/);
+  assert.match(bridgeOcr, /\(lane == 1 \? ocrReader2 : ocrReader\)\.execute/);
+  assert.match(bridgeOcr, /recogniser\(script, lane\)\.process/);
+  assert.match(bridgeOcr, /final String key = lane == 0 \? script : script \+ "#" \+ lane;/);
+  assert.match(bridgeOcr, /while \(ocrRead\.containsKey\(ocrMerged\)\) \{/);
+  assert.match(bridgeOcr, /return ocrTwo \? 3 : 2;/);
   // Read by OCR, kept on the chapter -- and on its record, and when its book is carried on.
   const webJs = read('app/src/main/assets/www/js/web.js');
   assert.match(webJs, /\.\.\.\(page\.ocr > 0 \? \{ ocr: true \} : \{\}\),/);
@@ -3873,7 +3901,7 @@ await t("a site's name stamped into its chapters is taken out; a site read in th
   assert.match(bridge, /ocrCovered = Math\.max\(ocrCovered, base \+ \(end \? shown : Math\.min\(cut \/ dpr, shown - band\)\)\);/);
   assert.match(bridge, /final float band = Math\.min\(overlap \/ 2, lineH \* 2\);/);
   // The next screen taken while one is read -- one waiting at most; only the story's strip drawn.
-  assert.match(bridge, /if \(ocrInFlight >= 2\) ocrNext = next;\s+else next\.run\(\);/);
+  assert.match(bridge, /if \(ocrInFlight >= ocrAtOnce\(\)\) ocrNext = next;\s+else next\.run\(\);/);
   assert.match(bridge, /part = Bitmap\.createBitmap\(x1 - x0, y1 - y0, Bitmap\.Config\.ARGB_8888\);[\s\S]{0,200}canvas\.translate\(-x0, -y0\);\s+view\.draw\(canvas\);/);
   assert.doesNotMatch(bridge, /Bitmap\.createBitmap\(w, h, Bitmap\.Config\.ARGB_8888\)/);
   // Never ended while a screen is still being read.

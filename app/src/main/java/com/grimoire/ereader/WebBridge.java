@@ -111,6 +111,10 @@ public class WebBridge {
     private final ExecutorService renderer = Executors.newFixedThreadPool(RENDER_BROWSERS);
     /** Chapters read by OCR: one picture at a time, off the main thread (see readStory). */
     private final ExecutorService ocrReader = Executors.newSingleThreadExecutor();
+    /* A second reader, for a chapter read two screens at once ("d", the reader's
+     * setting): each lane its own thread and its own recognisers, as one recogniser
+     * reads one picture at a time. */
+    private final ExecutorService ocrReader2 = Executors.newSingleThreadExecutor();
     private final Map<String, TextRecognizer> recognisers = new HashMap<>();
     private final java.util.Set<String> renderingSites = new java.util.HashSet<>();
     /** Counted up by each Pause (stopAll): a page asked for before it, still waiting its
@@ -324,6 +328,9 @@ public class WebBridge {
             asked = asked.substring(0, waitAt);
         }
         final long readWait = scroll ? 0 : waitAsked;
+        // "d" after the OCR letter: two screens read at once (the reader's setting).
+        final boolean ocrTwo = asked.endsWith("d");
+        if (ocrTwo) asked = asked.substring(0, asked.length() - 1);
         // "x": the chapter's words read by OCR, from the page as it shows (see readStory);
         // "a": so only where the words as sent come out garbled (see GARBLED).
         final boolean ocr = (asked.endsWith("x") || asked.endsWith("a")) && !scroll;
@@ -368,6 +375,7 @@ public class WebBridge {
                 job.ocr = ocr;
                 job.pictureBook = pictureBook;
                 job.ocrAuto = ocrAuto;
+                job.ocrTwo = ocrTwo;
                 job.readWait = readWait;
                 // One page of a site at a time: another of its pages waits its turn here.
                 String siteKey = job.site == null ? address : job.site;
@@ -1289,6 +1297,8 @@ public class WebBridge {
         private long walkBegan;
         /** Only if the story's words as sent come out garbled. */
         boolean ocrAuto;
+        /** Two screens read at once, each by a reader of its own (see ocrCapture). */
+        boolean ocrTwo;
         volatile int ocrLines;
         /** The page has finished loading (or been given long enough to). */
         private boolean finished;
@@ -1738,17 +1748,27 @@ public class WebBridge {
          * page's fonts, drawing screens, reading them, and all of it. */
         private long ocrFontsMs, ocrDrawMs, ocrTotalMs;
         private volatile long ocrReadMs;
-        /* Screens taken and not yet read: at most two -- one being read, the next
-         * taken meanwhile. Main thread only. */
+        /* Screens taken and not yet put in: at most two -- one being read, the next
+         * taken meanwhile -- or three, read two at once (two being read, one taken).
+         * Main thread only. */
         private int ocrInFlight;
+        /* Screens read, waiting to be put in in their order (one read on the other lane
+         * may finish first); the next to be put in. Main thread only. */
+        private final Map<Integer, Object[]> ocrRead = new HashMap<>();
+        private int ocrMerged;
+        /* Reading's time as the clock went (two screens read together counted once):
+         * lanes reading now, and since when. */
+        private final Object ocrBusyLock = new Object();
+        private int ocrBusy;
+        private long ocrBusySince;
         /** No more screens to take: the story's end, its limit, or the page gone. */
         private boolean ocrStopped;
         /** The next screen, waiting for the one being read to be done. */
         private Runnable ocrNext;
         private Runnable ocrThen;
         /* The story (CSS px) as far as every line on it has been taken: a line above it,
-         * on the next screen (they overlap), was read on the one before. Read only on
-         * ocrReader, a screen at a time, in order. */
+         * on the next screen (they overlap), was read on the one before. Main thread
+         * only, a screen at a time, in order (ocrMerge). */
         private float ocrCovered;
 
         private void readStory(Runnable then) {
@@ -1843,63 +1863,101 @@ public class WebBridge {
             final float overlap = Math.min(shown * 0.4f, Math.max(96f, lineH * 4));
             final float band = Math.min(overlap / 2, lineH * 2);
             ocrInFlight++;
-            ocrReader.execute(() -> {
-                long readBegan = System.currentTimeMillis();
+            /* Read on a lane of its own -- the screens in turn on two, read two at once --
+             * and put in on the main thread in their order (ocrMerge). */
+            final int index = ocrScreens - 1;
+            final int lane = ocrTwo ? index % 2 : 0;
+            final String script = ocrScript;
+            (lane == 1 ? ocrReader2 : ocrReader).execute(() -> {
+                synchronized (ocrBusyLock) { if (ocrBusy++ == 0) ocrBusySince = System.currentTimeMillis(); }
+                Text text = null;
                 try {
-                    Text text = Tasks.await(recogniser(ocrScript).process(InputImage.fromBitmap(part, 0)),
+                    text = Tasks.await(recogniser(script, lane).process(InputImage.fromBitmap(part, 0)),
                             OCR_SCREEN_MS, TimeUnit.MILLISECONDS);
-                    float cut = Float.MAX_VALUE;
-                    List<float[]> boxes = new ArrayList<>();
-                    List<String> texts = new ArrayList<>();
-                    for (Text.TextBlock block : text.getTextBlocks()) {
-                        for (Text.Line line : block.getLines()) {
-                            Rect box = line.getBoundingBox();
-                            if (box == null || line.getText().trim().isEmpty()) continue;
-                            // In the foot's band of a screen the story goes on past: whole on the next.
-                            if (!end && box.bottom >= partH - band * dpr) {
-                                cut = Math.min(cut, box.top);
-                                continue;
-                            }
-                            float lineTop = base + box.top / dpr;
-                            // Above where the screen before was read to: read there already.
-                            if (lineTop < ocrCovered - box.height() / dpr * 0.5f) continue;
-                            boxes.add(new float[]{lineTop, base + box.bottom / dpr, box.left / dpr, box.right / dpr});
-                            texts.add(line.getText());
-                        }
-                    }
-                    synchronized (ocrBoxes) {
-                        ocrBoxes.addAll(boxes);
-                        ocrTexts.addAll(texts);
-                    }
-                    ocrCovered = Math.max(ocrCovered, base + (end ? shown : Math.min(cut / dpr, shown - band)));
                 } catch (Exception e) {
                     Log.w(TAG, "Could not read a screen of the page", e);
                 } finally {
                     part.recycle();
-                    ocrReadMs += System.currentTimeMillis() - readBegan;
+                    synchronized (ocrBusyLock) { if (--ocrBusy == 0) ocrReadMs += System.currentTimeMillis() - ocrBusySince; }
                 }
-                main.post(this::ocrScreenRead);
+                final Object[] read = {text, base, partH, dpr, end, band, shown};
+                main.post(() -> ocrScreenRead(index, read));
             });
             boolean over = System.currentTimeMillis() - ocrBegan > OCR_MAX_MS || ocrScreens >= OCR_MAX_SCREENS;
             if (end || over) { ocrStop(); return; }
             // On by a screen, less the overlap.
             final float go = Math.max(base + shown - overlap, offset + shown * 0.5f);
             Runnable next = () -> ocrScreen(go);
-            if (ocrInFlight >= 2) ocrNext = next;
+            if (ocrInFlight >= ocrAtOnce()) ocrNext = next;
             else next.run();
         }
 
-        /** A screen read: the next one taken, if it was waiting; done, once the last is read. */
-        private void ocrScreenRead() {
-            ocrInFlight--;
+        /** Screens taken and not yet put in, at most: one more than are read at once. */
+        private int ocrAtOnce() {
+            return ocrTwo ? 3 : 2;
+        }
+
+        /** A screen read: put in, with any read before it in turn; the next taken, if it
+         *  was waiting; done, once the last is in. */
+        private void ocrScreenRead(int index, Object[] read) {
+            ocrRead.put(index, read);
+            while (ocrRead.containsKey(ocrMerged)) {
+                Object[] r = ocrRead.remove(ocrMerged);
+                ocrMerged++;
+                ocrInFlight--;
+                try {
+                    ocrMerge(r);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Could not put in a screen of the page", e);
+                }
+            }
             if (view == null) return;
             if (ocrNext != null) {
-                Runnable next = ocrNext;
-                ocrNext = null;
-                next.run();
+                if (ocrInFlight < ocrAtOnce()) {
+                    Runnable next = ocrNext;
+                    ocrNext = null;
+                    next.run();
+                }
             } else if (ocrStopped && ocrInFlight == 0) {
                 ocrDone();
             }
+        }
+
+        /** A screen's lines put in: those in its foot's band left for the next, and
+         *  those the screen before read already passed over. */
+        private void ocrMerge(Object[] r) {
+            Text text = (Text) r[0];
+            if (text == null) return;   // not read: the next screen's overlap holds what it can
+            final float base = (Float) r[1];
+            final int partH = (Integer) r[2];
+            final float dpr = (Float) r[3];
+            final boolean end = (Boolean) r[4];
+            final float band = (Float) r[5];
+            final float shown = (Float) r[6];
+            float cut = Float.MAX_VALUE;
+            List<float[]> boxes = new ArrayList<>();
+            List<String> texts = new ArrayList<>();
+            for (Text.TextBlock block : text.getTextBlocks()) {
+                for (Text.Line line : block.getLines()) {
+                    Rect box = line.getBoundingBox();
+                    if (box == null || line.getText().trim().isEmpty()) continue;
+                    // In the foot's band of a screen the story goes on past: whole on the next.
+                    if (!end && box.bottom >= partH - band * dpr) {
+                        cut = Math.min(cut, box.top);
+                        continue;
+                    }
+                    float lineTop = base + box.top / dpr;
+                    // Above where the screen before was read to: read there already.
+                    if (lineTop < ocrCovered - box.height() / dpr * 0.5f) continue;
+                    boxes.add(new float[]{lineTop, base + box.bottom / dpr, box.left / dpr, box.right / dpr});
+                    texts.add(line.getText());
+                }
+            }
+            synchronized (ocrBoxes) {
+                ocrBoxes.addAll(boxes);
+                ocrTexts.addAll(texts);
+            }
+            ocrCovered = Math.max(ocrCovered, base + (end ? shown : Math.min(cut / dpr, shown - band)));
         }
 
         /** No more screens: done once those taken are read. */
@@ -2029,8 +2087,15 @@ public class WebBridge {
 
     /** The recogniser for a script, made once (its model is in the app). */
     private TextRecognizer recogniser(String script) {
+        return recogniser(script, 0);
+    }
+
+    /** The recogniser for a script on a lane of the page's reading: each lane its own,
+     *  as one reads a picture at a time (lane 0 is the one used everywhere else). */
+    private TextRecognizer recogniser(String script, int lane) {
+        final String key = lane == 0 ? script : script + "#" + lane;
         synchronized (recognisers) {
-            TextRecognizer made = recognisers.get(script);
+            TextRecognizer made = recognisers.get(key);
             if (made != null) return made;
             switch (script) {
                 case "korean": made = TextRecognition.getClient(new KoreanTextRecognizerOptions.Builder().build()); break;
@@ -2038,7 +2103,7 @@ public class WebBridge {
                 case "chinese": made = TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build()); break;
                 default: made = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
             }
-            recognisers.put(script, made);
+            recognisers.put(key, made);
             return made;
         }
     }
