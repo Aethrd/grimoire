@@ -1770,6 +1770,19 @@ public class WebBridge {
          * on the next screen (they overlap), was read on the one before. Main thread
          * only, a screen at a time, in order (ocrMerge). */
         private float ocrCovered;
+        /* bookkor: where the chapter ends, read off the page -- the site's list of every
+         * episode ("다음 회차 더 보기", then a line for each) sits in the same box as the
+         * chapter, and was read on to the time limit (three minutes) and kept on the end
+         * of it. The story y of that line once seen (NaN: not yet); nothing from it on is
+         * kept, and no screen past it taken. bookkor only (ocrEndsAt). */
+        private float ocrEndAt = Float.NaN;
+
+        /** The site's line that says the chapter has ended, by site: null where none is known. */
+        private java.util.regex.Pattern ocrEndLine() {
+            Uri page = Uri.parse(address);
+            String host = page.getHost() == null ? "" : page.getHost().toLowerCase(java.util.Locale.ROOT);
+            return BOOKKOR_HOST.matcher(host).find() ? BOOKKOR_END : null;
+        }
 
         private void readStory(Runnable then) {
             ocrBegan = System.currentTimeMillis();
@@ -1802,6 +1815,7 @@ public class WebBridge {
          * next, and a line read on both is kept once (by where it is in the story). */
         private void ocrScreen(final float offset) {
             if (view == null) return;
+            if (ocrStopped) { if (ocrInFlight == 0) ocrDone(); return; }
             view.evaluateJavascript(STORY_AT.replace("__O__", String.valueOf(offset)), (value) -> {
                 if (view == null) return;
                 JSONObject at;
@@ -1824,6 +1838,8 @@ public class WebBridge {
 
         private void ocrCapture(final float offset, final JSONObject at) {
             if (view == null) return;
+            // The chapter's end seen meanwhile (bookkor): no more screens.
+            if (ocrStopped) { if (ocrInFlight == 0) ocrDone(); return; }
             final int w = view.getWidth(), h = view.getHeight();
             if (w <= 0 || h <= 0) { ocrStop(); return; }
             final float dpr = (float) at.optDouble("dpr", 1);
@@ -1937,10 +1953,24 @@ public class WebBridge {
             float cut = Float.MAX_VALUE;
             List<float[]> boxes = new ArrayList<>();
             List<String> texts = new ArrayList<>();
+            // The site's line that ends the chapter (bookkor), if it is on this screen: where it is.
+            java.util.regex.Pattern endLine = ocrEndLine();
+            if (endLine != null) {
+                for (Text.TextBlock block : text.getTextBlocks()) {
+                    for (Text.Line line : block.getLines()) {
+                        Rect box = line.getBoundingBox();
+                        if (box == null || !endLine.matcher(line.getText().replaceAll("\\s+", "")).find()) continue;
+                        float at = base + box.top / dpr;
+                        if (Float.isNaN(ocrEndAt) || at < ocrEndAt) ocrEndAt = at;
+                    }
+                }
+            }
             for (Text.TextBlock block : text.getTextBlocks()) {
                 for (Text.Line line : block.getLines()) {
                     Rect box = line.getBoundingBox();
                     if (box == null || line.getText().trim().isEmpty()) continue;
+                    // From the chapter's end on (bookkor's list of episodes): not the chapter.
+                    if (!Float.isNaN(ocrEndAt) && base + box.top / dpr >= ocrEndAt - 1) continue;
                     // In the foot's band of a screen the story goes on past: whole on the next.
                     if (!end && box.bottom >= partH - band * dpr) {
                         cut = Math.min(cut, box.top);
@@ -1958,6 +1988,8 @@ public class WebBridge {
                 ocrTexts.addAll(texts);
             }
             ocrCovered = Math.max(ocrCovered, base + (end ? shown : Math.min(cut / dpr, shown - band)));
+            // The chapter's end seen: no screen past it taken (those already taken are read, and kept up to it).
+            if (!Float.isNaN(ocrEndAt) && !ocrStopped) ocrStop();
         }
 
         /** No more screens: done once those taken are read. */
@@ -2063,6 +2095,10 @@ public class WebBridge {
 
     /** A screen scrolled to is drawn after this long; a screen read within this long; a chapter within. */
     private static final long OCR_SETTLE_MS = 260;
+    /* bookkor: its pages end the chapter with "다음 회차 더 보기" (more episodes), the list of
+     * every episode under it, in the chapter's own box (read with spaces taken out). */
+    private static final java.util.regex.Pattern BOOKKOR_HOST = java.util.regex.Pattern.compile("(^|\\.)bookkor\\.com$");
+    private static final java.util.regex.Pattern BOOKKOR_END = java.util.regex.Pattern.compile("^다음회차더보기");
     private static final long OCR_SCREEN_MS = 20000;
     private static final long OCR_MAX_MS = 180000;
     private static final int OCR_MAX_SCREENS = 120;

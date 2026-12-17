@@ -3885,6 +3885,19 @@ await t("a site's name stamped into its chapters is taken out; a site read in th
   assert.match(bridgeOcr, /final String key = lane == 0 \? script : script \+ "#" \+ lane;/);
   assert.match(bridgeOcr, /while \(ocrRead\.containsKey\(ocrMerged\)\) \{/);
   assert.match(bridgeOcr, /return ocrTwo \? 3 : 2;/);
+  // bookkor: its episode list, in the chapter's box, is not read on to the time limit nor kept: the chapter
+  // ends at "다음 회차 더 보기" (spaces aside), no screen past it taken; bookkor only.
+  assert.match(bridgeOcr, /BOOKKOR_HOST = java\.util\.regex\.Pattern\.compile\("\(\^\|\\\\\.\)bookkor\\\\\.com\$"\);/);
+  assert.match(bridgeOcr, /BOOKKOR_END = java\.util\.regex\.Pattern\.compile\("\^다음회차더보기"\);/);
+  assert.match(bridgeOcr, /return BOOKKOR_HOST\.matcher\(host\)\.find\(\) \? BOOKKOR_END : null;/);
+  assert.match(bridgeOcr, /endLine\.matcher\(line\.getText\(\)\.replaceAll\("\\\\s\+", ""\)\)\.find\(\)/);
+  assert.match(bridgeOcr, /if \(!Float\.isNaN\(ocrEndAt\) && base \+ box\.top \/ dpr >= ocrEndAt - 1\) continue;/);
+  assert.match(bridgeOcr, /if \(!Float\.isNaN\(ocrEndAt\) && !ocrStopped\) ocrStop\(\);/);
+  assert.equal((bridgeOcr.match(/if \(ocrStopped\) \{ if \(ocrInFlight == 0\) ocrDone\(\); return; \}/g) || []).length, 2);
+  // The pattern as Java has it, tried on lines as the recogniser gives them.
+  const end = /^다음회차더보기/;
+  for (const line of ['다음 회차 더 보기', '다음회차 더보기', '다음 회차 더 보기 >']) assert.ok(end.test(line.replace(/\s+/g, '')), line);
+  for (const line of ['“다음 회차를 더 보기 전에…”', '72화 드래곤 키우는 2회차 헌터', '(다음 편에서 계속)']) assert.ok(!end.test(line.replace(/\s+/g, '')), line);
   // Read by OCR, kept on the chapter -- and on its record, and when its book is carried on.
   const webJs = read('app/src/main/assets/www/js/web.js');
   assert.match(webJs, /\.\.\.\(page\.ocr > 0 \? \{ ocr: true \} : \{\}\),/);
