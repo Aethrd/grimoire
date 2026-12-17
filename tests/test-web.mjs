@@ -1714,6 +1714,12 @@ ${body}
     assert.equal(web.drawnInBrowser('https://inoveltranslation.com.evil.example/chapters/abc'), false);
     assert.equal(web.drawnInBrowser('https://other.example/chapters/abc'), false);
     assert.equal(web.drawnInBrowser('not a url'), false);
+    // bookkor's chapters too (sent with only its episode list; the chapter put in by its script); not its contents page.
+    assert.equal(web.drawnInBrowser('https://024.bookkor.com/%EB%A6%AC%ED%84%B4-%ED%88%AC-%ED%94%8C%EB%A0%88%EC%9D%B4%EC%96%B4/5885-ep-8837615'), true);
+    assert.equal(web.drawnInBrowser('https://023.bookkor.com/호감도로-스킬-복사/5885-ep-8837615'), true);
+    assert.equal(web.drawnInBrowser('https://024.bookkor.com/%ED%98%B8%EA%B0%90%EB%8F%84%EB%A1%9C-%EC%8A%A4%ED%82%AC-%EB%B3%B5%EC%82%AC'), false, 'its contents page');
+    assert.equal(web.drawnInBrowser('https://bookkor.com.evil.example/x/1-ep-2'), false);
+    assert.equal(web.drawnInBrowser('https://other.example/x/1-ep-2'), false);
     // Through the app's own fetching: rendered, once -- not fetched first and then rendered.
     const calls = [];
     const send = (id, address, body) => {

@@ -154,9 +154,17 @@ const INOVEL_HOST = /(^|\.)inoveltranslation\.com$/i;
 const INOVEL_BROKEN = /this chapter is broken\.?\s*please report this on discord/i;
 /** A chapter is thousands of characters; the notes and tiers around one, a few hundred. */
 const INOVEL_CHAPTER_MIN = 1500;
+/* bookkor sends a chapter's page with its list of episodes and no chapter: the
+ * chapter is put in by its script (a browser's reading mode, which reads the page
+ * once its script has run, has it). Taken as sent, every chapter was the list --
+ * read by OCR, it was there, as OCR is read in the browser. Its chapters
+ * (/<book>/<n>-ep-<m>) are read in the browser from the first, their words taken
+ * from the page as shown -- OCR or none. Its contents pages, as before. */
+const BOOKKOR_CHAPTER = /^\/[^/]+\/\d+-ep-\d+\/?$/;
 export function drawnInBrowser(url) {
   try {
     const page = new URL(url);
+    if (/(^|\.)bookkor\.com$/i.test(page.hostname)) return BOOKKOR_CHAPTER.test(page.pathname);
     return INOVEL_HOST.test(page.hostname) && /^\/chapters\/[^/]+\/?$/.test(page.pathname);
   } catch { return false; }
 }
