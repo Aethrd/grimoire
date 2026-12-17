@@ -1783,7 +1783,8 @@ body.on-page[data-chrome="copy"] .import-progress:not(.open) { display: none; }
   background: var(--heat-c, var(--accent));
 }
 @supports not (background: color-mix(in srgb, red 50%, blue)) {
-  .heat i[data-l]:not([data-l="0"]) { background: var(--heat-c, var(--accent)); }
+  /* No mixing: the nearest of the gradient's samples. */
+  .heat i[data-l]:not([data-l="0"]) { background: var(--heat-s, var(--accent)); }
 }
 
 

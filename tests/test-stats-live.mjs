@@ -69,14 +69,15 @@ await t('each day shaded against four hours of reading (or 62,400 words), not ag
   const cell = (n) => body.querySelector(`.heat i[data-day="${day(n)}"]`);
   assert.equal(cell(3).style.getPropertyValue('--fill'), '1');
   assert.equal(cell(3).dataset.l, '4');
-  assert.equal(cell(3).style.getPropertyValue('--heat-c'), 'var(--grad-s0)');
+  assert.equal(cell(3).style.getPropertyValue('--heat-c'), 'color-mix(in srgb, var(--heat-a0) 100%, var(--heat-a1))');
+  assert.equal(cell(3).style.getPropertyValue('--heat-s'), 'var(--grad-s0)');
   assert.equal(cell(4).style.getPropertyValue('--fill'), '0.5');
   assert.equal(cell(4).dataset.l, '2');
   assert.equal(cell(5).style.getPropertyValue('--fill'), '0.5');
   assert.equal(Number(cell(6).style.getPropertyValue('--fill')).toFixed(3), (10 / 240).toFixed(3));
   assert.equal(cell(6).dataset.l, '1');
   // The heaviest day shown no longer takes the far end because it is the heaviest.
-  assert.notEqual(cell(4).style.getPropertyValue('--heat-c'), 'var(--grad-s0)');
+  assert.equal(cell(4).style.getPropertyValue('--heat-c'), 'color-mix(in srgb, var(--heat-a0) 50%, var(--heat-a1))');
   // A day with nothing: empty.
   assert.equal(cell(9).dataset.l, '0');
   // Time in the app but not a page turned nor a word read (a book left open): grey, as a day not read.

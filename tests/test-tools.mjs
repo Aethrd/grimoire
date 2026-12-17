@@ -2694,7 +2694,7 @@ await t('a bundle of editions is one book in every count', async () => {
   // The streak grid in the theme's gradient: today, read, coloured from it; a day not read, the empty shade.
   const cells = [...document.querySelectorAll('#stats-body .heat i')];
   const today = cells.at(-1);
-  assert.match(today.style.getPropertyValue('--heat-c'), /^var\(--grad-s\d+\)$/, 'a day read is not in the gradient');
+  assert.match(today.style.getPropertyValue('--heat-c'), /^color-mix\(in srgb, var\(--heat-a\d\) [\d.]+%, var\(--heat-a\d\)\)$/, 'a day read is not in the gradient');
   assert.equal(cells[0].dataset.l, '0');
   assert.equal(cells[0].style.getPropertyValue('--heat-c'), '');
   // A calendar: whole weeks from a Monday, ending today.
@@ -2726,11 +2726,14 @@ await t('a bundle of editions is one book in every count', async () => {
   }
   await panels.openStats();
   const shadeOf = (ago) => document.querySelector(`#stats-body .heat i[data-day="${store.dayKey(Date.now() - ago * 86400e3)}"]`).style.getPropertyValue('--heat-c');
-  assert.equal(shadeOf(5), 'var(--grad-s0)');
-  assert.equal(shadeOf(6), 'var(--grad-s8)');
-  assert.equal(shadeOf(2), 'var(--grad-s16)');
-  // 30,000 words, the heaviest of an ordinary run, is not the far end.
-  assert.equal(shadeOf(7), 'var(--grad-s8)');
+  const mix = (first) => `color-mix(in srgb, var(--heat-a0) ${first}%, var(--heat-a1))`;
+  assert.equal(shadeOf(5), mix(100));
+  assert.equal(shadeOf(6), mix(50));
+  assert.equal(shadeOf(2), mix(0.1));
+  // 30,000 words, the heaviest of an ordinary run, is not the far end -- and not rounded to the middle either.
+  assert.equal(shadeOf(7), mix(48.1));
+  assert.equal(shadeOf(4), mix(1.9));
+  assert.equal(shadeOf(3), mix(0.6));
   const stats = document.getElementById('stats-body').textContent;
   assert.match(stats, /2Books — in the library/, `the library is not two books: ${/\d+Books/.exec(stats)?.[0]}`);
   assert.match(stats, /1Finished/, 'finishing one edition is not finishing one book');
@@ -3304,6 +3307,38 @@ await t('the theme gradient: the accent by default, two to five colours of your 
   assert.equal(document.documentElement.dataset.gradient, undefined);
   await store.saveSettings({ gradientDir: 'auto' });
   theme.apply(await store.settings());
+});
+
+await t('the heat map takes the gradient smoothly: a day between two colours is the two mixed, never snapped to one', async () => {
+  const theme = await import(new URL('../app/src/main/assets/www/js/theme.js', import.meta.url).href);
+  const root = document.documentElement.style;
+  const before = await store.settings();
+  // Five equal colours: at 0, a quarter, a half, three quarters and the end; between, mixed by where it stands.
+  const five = ['#ff0000', '#ffff00', '#00ff00', '#00ffff', '#0000ff'];
+  theme.apply({ ...before, gradient: { stops: five.map((color) => ({ color, share: 20 })) } });
+  assert.deepEqual(theme.heatPointsForTest().map((x) => Number(x.toFixed(6))), [0, 0.25, 0.5, 0.75, 1]);
+  assert.deepEqual([0, 1, 2, 3, 4].map((i) => root.getPropertyValue(`--heat-a${i}`)), five);
+  assert.equal(theme.heatMix(0), 'color-mix(in srgb, var(--heat-a0) 100%, var(--heat-a1))');
+  assert.equal(theme.heatMix(0.1), 'color-mix(in srgb, var(--heat-a0) 60%, var(--heat-a1))');
+  assert.equal(theme.heatMix(0.3), 'color-mix(in srgb, var(--heat-a1) 80%, var(--heat-a2))');
+  assert.equal(theme.heatMix(0.9), 'color-mix(in srgb, var(--heat-a3) 40%, var(--heat-a4))');
+  assert.equal(theme.heatMix(1), 'color-mix(in srgb, var(--heat-a3) 0%, var(--heat-a4))');
+  // Every amount its own colour: a hundred amounts, a hundred colours (not five, nor seventeen).
+  assert.equal(new Set(Array.from({ length: 100 }, (_, i) => theme.heatMix(i / 99))).size, 100);
+  // Shares move the colours' points (the middle of each share), the ends staying the ends.
+  theme.apply({ ...before, gradient: { stops: [{ color: '#ff0000', share: 60 }, { color: '#00ff00', share: 20 }, { color: '#0000ff', share: 20 }] } });
+  assert.deepEqual(theme.heatPointsForTest().map((x) => Number(x.toFixed(4))), [0, 0.6667, 1]);
+  // Fewer colours than before: the ones not used stand in as the last, never a stale colour.
+  assert.equal(root.getPropertyValue('--heat-a3'), '#0000ff');
+  assert.equal(root.getPropertyValue('--heat-a4'), '#0000ff');
+  // The accent alone (no colours of your own): its two ends, end to end.
+  theme.apply({ ...before, gradient: null });
+  assert.deepEqual(theme.heatPointsForTest(), [0, 1]);
+  assert.equal(theme.heatMix(0.25), 'color-mix(in srgb, var(--heat-a0) 75%, var(--heat-a1))');
+  theme.apply(before);
+  // Where colours cannot be mixed, the nearest sample of the gradient, as before.
+  const css = fs.readFileSync(new URL('../app/src/main/assets/www/css/app.css', import.meta.url), 'utf8');
+  assert.match(css, /@supports not \(background: color-mix\(in srgb, red 50%, blue\)\) \{[^@]*background: var\(--heat-s, var\(--accent\)\);/);
 });
 
 await t('the gradient colours the app: ranked by share into roles, the largest leading as the accent; solid or the gradient itself', async () => {

@@ -1780,8 +1780,11 @@ export async function openStats({ onOpen = null } = {}) {
     cell.dataset.day = key;
     if (level) {
       cell.style.setProperty('--fill', String(fill));
-      // Four hours or more the gradient's first (left) colour; a little, its last.
-      cell.style.setProperty('--heat-c', `var(--grad-s${Math.round((1 - fill) * (theme.GRADIENT_SAMPLES - 1))})`);
+      /* Four hours or more the gradient's first (left) colour; a little, its last; and
+       * between, the gradient at that very point -- its colours mixed, not the
+       * nearest of a few (theme.heatMix). --heat-s: the nearest sample, where mixing is not had. */
+      cell.style.setProperty('--heat-c', theme.heatMix(1 - fill));
+      cell.style.setProperty('--heat-s', `var(--grad-s${Math.round((1 - fill) * (theme.GRADIENT_SAMPLES - 1))})`);
     }
     if (i === days.length - 1) cell.classList.add('today');
     heat.appendChild(cell);

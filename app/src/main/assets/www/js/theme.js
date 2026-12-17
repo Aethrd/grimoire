@@ -187,6 +187,35 @@ export function colourAt(placed, t) {
   return placed[placed.length - 1].color;
 }
 
+/* ── the heat map's colours: the gradient, smoothly ─────────────────────
+ *
+ * A day on the heat map is coloured by how much was read, anywhere along the
+ * gradient -- not taken from samples of it, where colours of your own stand
+ * solid through their shares and most days came out one of them. Each colour
+ * is a point (the middle of its share; the first and last at the ends), and a
+ * day between two is the two mixed by where it stands: --heat-a<i> the
+ * colours, set with the theme, so a change of colour reaches the map at once. */
+let heatPoints = [0, 1];
+function placeHeat(stops) {
+  const total = stops.reduce((sum, stop) => sum + stop.share, 0) || 1;
+  let run = 0;
+  const middles = stops.map((stop) => { const at = (run + stop.share / 2) / total; run += stop.share; return at; });
+  const lo = middles[0], hi = middles[middles.length - 1];
+  heatPoints = middles.map((at, i) => (i === 0 ? 0 : i === middles.length - 1 ? 1 : hi - lo > 1e-6 ? (at - lo) / (hi - lo) : 0));
+}
+/** The colour at t (0 to 1) along the gradient, for the heat map: two of its
+ *  colours mixed (--heat-a<i>), as CSS. */
+export function heatMix(t) {
+  const at = heatPoints;
+  const x = Math.min(1, Math.max(0, Number(t) || 0));
+  let i = 1;
+  while (i < at.length - 1 && x > at[i]) i += 1;
+  const k = at[i] - at[i - 1] > 1e-6 ? Math.min(1, Math.max(0, (x - at[i - 1]) / (at[i] - at[i - 1]))) : 1;
+  const first = Math.round((1 - k) * 1000) / 10;
+  return `color-mix(in srgb, var(--heat-a${i - 1}) ${first}%, var(--heat-a${i}))`;
+}
+export const heatPointsForTest = () => heatPoints.slice();
+
 /** As a CSS background, at the angle given (degrees; Auto is across, 90). */
 export function gradientCss(placed, angle = null) {
   return `linear-gradient(${angle ?? 90}deg, ${placed.map((p) => `${p.color} ${(p.at * 100).toFixed(1)}%`).join(', ')})`;
@@ -364,6 +393,9 @@ export function apply(settings) {
   root.setProperty('--grad-from', stops[0].color);
   root.setProperty('--grad-to', stops[stops.length - 1].color);
   for (let k = 0; k < GRADIENT_SAMPLES; k += 1) root.setProperty(`--grad-s${k}`, colourAt(placed, k / (GRADIENT_SAMPLES - 1)));
+  // The heat map's colours (heatMix): every one there could be, the last standing in for those not used.
+  placeHeat(stops);
+  for (let i = 0; i < GRADIENT_MAX; i += 1) root.setProperty(`--heat-a${i}`, stops[Math.min(i, stops.length - 1)].color);
   gradientTurn = gradientAngle(settings.gradientDir);
   root.setProperty('--grad-bar', gradientCss(placed, gradientTurn));
   if (gradient) document.documentElement.dataset.gradient = 'own';
