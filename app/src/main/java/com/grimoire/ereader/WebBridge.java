@@ -996,8 +996,14 @@ public class WebBridge {
         }
     }
 
-    /** A site's cookies forgotten -- the browser's and the plain fetches' -- so it sees
-     *  someone new: for a site stuck on a check, or one the reader would rather. */
+    /** The app's own pages' host: its library lives in their storage, never forgotten here. */
+    private static final String APP_HOST = "appassets.androidplatform.net";
+
+    /** All the app's browser holds of a site forgotten -- its cookies (the browser's and
+     *  the plain fetches'), and its pages' own storage (local storage, databases, caches)
+     *  for each of its addresses: for a site stuck on a check, or one the reader would
+     *  rather forgot them (the cache of downloaded files is every site's, and kept). Only the site's
+     *  own: never the app's own pages, whose storage is the library. */
     @JavascriptInterface
     public void forgetSite(final String address) {
         main.post(() -> {
@@ -1005,8 +1011,11 @@ public class WebBridge {
                 URI uri = new URI(address);
                 String host = uri.getHost();
                 if (host == null) return;
+                String scheme0 = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+                if (!scheme0.equals("https") && !scheme0.equals("http")) return;
                 CookieManager manager = CookieManager.getInstance();
                 String site = siteOf(host);
+                if (site == null || APP_HOST.endsWith(site) || site.endsWith("androidplatform.net")) return;
                 for (String place : new String[]{host, site}) {
                     String header = manager.getCookie("https://" + place);
                     if (header == null) continue;
@@ -1025,9 +1034,27 @@ public class WebBridge {
                 java.net.CookieStore store = cookies.getCookieStore();
                 for (URI kept : store.getURIs().toArray(new URI[0])) {
                     String keptHost = kept.getHost();
-                    if (keptHost == null || !keptHost.endsWith(site)) continue;
+                    if (keptHost == null || !(keptHost.equals(site) || keptHost.endsWith("." + site))) continue;
                     for (HttpCookie cookie : store.get(kept).toArray(new HttpCookie[0])) store.remove(kept, cookie);
                 }
+                // Its pages' own storage, each of its addresses (023., 024., www.): never another site's, nor the app's.
+                final android.webkit.WebStorage storage = android.webkit.WebStorage.getInstance();
+                storage.getOrigins((origins) -> {
+                    if (origins == null) return;
+                    for (Object key : origins.keySet()) {
+                        try {
+                            String origin = String.valueOf(key);
+                            String keptHost = new URI(origin).getHost();
+                            if (keptHost == null) continue;
+                            keptHost = keptHost.toLowerCase(Locale.ROOT);
+                            if (keptHost.equals(APP_HOST) || !(keptHost.equals(site) || keptHost.endsWith("." + site))) continue;
+                            storage.deleteOrigin(origin);
+                        } catch (Exception ignored) {
+                            // Not an address: nothing of the site's.
+                        }
+                    }
+                });
+
             } catch (Exception ignored) {
                 // Nothing to forget, or nothing that would be.
             }

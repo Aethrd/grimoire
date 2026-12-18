@@ -2443,6 +2443,16 @@ await t('a site\'s browser check can be passed by showing the site', async () =>
   // A site's own can be forgotten, from the Website screen.
   assert.match(java, /public void forgetSite\(final String address\)/);
   assert.match(read('app/src/main/assets/www/js/app.js'), /el\('web-forget'\)\.onclick = \(\) => \{/);
+  // All of the site: its pages' storage (each of its addresses) and the cache too -- never the app's own pages,
+  // whose storage is the library; never a page that is not the web's; never while a book of the site downloads.
+  assert.match(java, /private static final String APP_HOST = "appassets\.androidplatform\.net";/);
+  assert.match(java, /if \(!scheme0\.equals\("https"\) && !scheme0\.equals\("http"\)\) return;/);
+  assert.match(java, /if \(site == null \|\| APP_HOST\.endsWith\(site\) \|\| site\.endsWith\("androidplatform\.net"\)\) return;/);
+  assert.match(java, /if \(keptHost\.equals\(APP_HOST\) \|\| !\(keptHost\.equals\(site\) \|\| keptHost\.endsWith\("\." \+ site\)\)\) continue;\s+storage\.deleteOrigin\(origin\);/);
+  assert.doesNotMatch(java, /deleteAllData\(\)/, 'everything the browser keeps, the library with it');
+  assert.doesNotMatch(java, /removeAllCookies/);
+  assert.match(read('app/src/main/java/com/grimoire/ereader/MainActivity.java'), /ORIGIN = "https:\/\/appassets\.androidplatform\.net"/);
+  assert.match(read('app/src/main/assets/www/js/app.js'), /if \(webQueue\.some\(\(job\) => job\.status === 'running' && siteOfJob\(job\) === site\)\) \{/);
   assert.match(java, /CookieManager\.getInstance\(\)\.setAcceptCookie\(true\);/);
   assert.ok(!/setBlockNetworkImage\(true\)/.test(java), 'images are blocked outright again');
   const app = read('app/src/main/assets/www/js/app.js');

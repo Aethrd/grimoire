@@ -13084,8 +13084,16 @@ function wireWeb() {
   el('web-open').onclick = openSiteToPass;
   el('web-forget').onclick = () => {
     const address = web.addressesIn(el('web-address').value)[0];
-    if (!address || !web.forgetSite(address)) return;
-    toast(`Forgot ${new URL(address).host}'s cookies. A check it puts up will need passing again.`, 5000);
+    if (!address) return;
+    // Not under a download of the site's own: what it is using would go from under it.
+    const site = siteOfAddress(address);
+    if (webQueue.some((job) => job.status === 'running' && siteOfJob(job) === site)) {
+      toast(`A book from ${new URL(address).host} is downloading. Pause it first, then forget the site.`, 5000);
+      return;
+    }
+    if (!web.forgetSite(address)) return;
+    toast(`Forgot what the app's browser kept of ${new URL(address).host}: its cookies and its pages' storage. `
+      + 'A check it puts up will need passing again, and a sign-in signing in again. Your library is not touched.', 7000);
   };
   el('web-address').addEventListener('input', paintMore);
   el('web-address').addEventListener('input', applySiteDelays);
