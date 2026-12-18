@@ -116,6 +116,29 @@ public class WebBridge {
      * reads one picture at a time. */
     private final ExecutorService ocrReader2 = Executors.newSingleThreadExecutor();
     private final Map<String, TextRecognizer> recognisers = new HashMap<>();
+    /* OCR a page at a time, across every book downloading: the page reading holds the
+     * turn, the others wait for it on their own pages, asking the site nothing. The two
+     * OCR threads are the whole app's, so pages read side by side only queued their
+     * screens there -- each holding pictures and a browser meanwhile, and a screen kept
+     * waiting long enough was given up on as unreadable. One at a time, a page has both
+     * threads (with "two screens at once") and is done sooner, and the next starts then.
+     * Main thread only. */
+    private Rendering ocrTurn;
+    private final java.util.ArrayDeque<Rendering> ocrTurns = new java.util.ArrayDeque<>();
+    /** A page waits its turn to be read by OCR for at most this long; then it is given up on. */
+    static final long OCR_TURN_MAX_MS = 10 * 60000;
+
+    private void nextOcrTurn() {
+        ocrTurn = null;
+        for (Rendering next; (next = ocrTurns.poll()) != null; ) {
+            if (next.view == null || next.done.getCount() == 0) continue;
+            next.ocrTurnCame();
+            return;
+        }
+    }
+
+    /** How many pages are being read by OCR now (each page while its OCR runs): ML Kit reads them on one thread. */
+    private final java.util.concurrent.atomic.AtomicInteger ocrReading = new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.Set<String> renderingSites = new java.util.HashSet<>();
     /** Counted up by each Pause (stopAll): a page asked for before it, still waiting its
      *  turn, is never opened -- its answer is no longer wanted, and opening it kept the
@@ -432,9 +455,23 @@ public class WebBridge {
                 }
                 try {
                     main.post(job::start);
-                    if (!job.done.await((pressGap >= 0 ? PRESS_MAX_MS : RENDER_WAIT_MS) + 20000 + (ocr ? OCR_MAX_MS : 0) + (pictureBook ? PB_MAX_MS : 0) + readWait, TimeUnit.MILLISECONDS)) {
-                        main.post(job::finish);
-                        throw new IOException("the site took too long to answer");
+                    /* Given as long again as it waited for its turn to be read by OCR (another
+                     * book's page reading meanwhile) -- for up to OCR_TURN_MAX_MS of waiting. */
+                    final long given = (pressGap >= 0 ? PRESS_MAX_MS : RENDER_WAIT_MS) + 20000 + (ocr ? OCR_MAX_MS : 0) + (pictureBook ? PB_MAX_MS : 0) + readWait;
+                    final long began = System.currentTimeMillis();
+                    while (true) {
+                        long queued = job.ocrQueuedAt;
+                        long waited = Math.min(OCR_TURN_MAX_MS, job.ocrTurnWaited + (queued > 0 ? System.currentTimeMillis() - queued : 0));
+                        long left = began + given + waited - System.currentTimeMillis();
+                        if (queued > 0 && System.currentTimeMillis() - queued > OCR_TURN_MAX_MS) {
+                            main.post(job::finish);
+                            throw new IOException("other books' pages were being read by OCR for too long — it will be tried again");
+                        }
+                        if (left <= 0) {
+                            main.post(job::finish);
+                            throw new IOException("the site took too long to answer");
+                        }
+                        if (job.done.await(Math.min(left, 5000), TimeUnit.MILLISECONDS)) break;
                     }
                 } finally {
                     synchronized (renderingSites) {
@@ -1942,7 +1979,25 @@ public class WebBridge {
             return BOOKKOR_HOST.matcher(host).find() ? BOOKKOR_END : null;
         }
 
+        private boolean ocrCounted;
+        /* Waiting for its turn to be read by OCR (see ocrTurn): since when, what then, and
+         * how long it has waited -- credited against the next delay, and added to the time
+         * the page is given, as the time spent reading is. */
+        volatile long ocrQueuedAt;
+        volatile long ocrTurnWaited;
+        private Runnable ocrWhenTurn;
+
         private void readStory(Runnable then) {
+            if (ocrTurn != null && ocrTurn != this) {
+                if (ocrQueuedAt == 0) {
+                    ocrQueuedAt = System.currentTimeMillis();
+                    ocrWhenTurn = () -> readStory(then);
+                    ocrTurns.add(this);
+                }
+                return;
+            }
+            ocrTurn = this;
+            if (!ocrCounted) { ocrCounted = true; ocrReading.incrementAndGet(); }
             ocrBegan = System.currentTimeMillis();
             ocrThen = then;
             fontsThen(0, () -> {
@@ -1952,6 +2007,18 @@ public class WebBridge {
                     ocrScreen(0f);
                 });
             });
+        }
+
+        /** Its turn to be read by OCR: the time waited kept, then read. */
+        void ocrTurnCame() {
+            long waited = ocrQueuedAt > 0 ? System.currentTimeMillis() - ocrQueuedAt : 0;
+            ocrTurnWaited += waited;
+            dwell += waited;
+            ocrQueuedAt = 0;
+            Runnable go = ocrWhenTurn;
+            ocrWhenTurn = null;
+            if (go != null && view != null) go.run();
+            else nextOcrTurn();
         }
 
         /* The page's fonts loaded before a screen is read -- a scrambled text drawn in a
@@ -2045,16 +2112,27 @@ public class WebBridge {
             (lane == 1 ? ocrReader2 : ocrReader).execute(() -> {
                 synchronized (ocrBusyLock) { if (ocrBusy++ == 0) ocrBusySince = System.currentTimeMillis(); }
                 Text text = null;
+                com.google.android.gms.tasks.Task<Text> reading = null;
                 try {
-                    text = Tasks.await(recogniser(script, lane).process(InputImage.fromBitmap(part, 0)),
-                            OCR_SCREEN_MS, TimeUnit.MILLISECONDS);
+                    reading = recogniser(script, lane).process(InputImage.fromBitmap(part, 0));
+                    /* Every book being read by OCR shares ML Kit's thread: with three at once a
+                     * screen waits behind the others' before it is read at all. Given as long for
+                     * each of them as one alone is given, a screen is not cut off as unreadable
+                     * (and its lines lost) only for having waited its turn. */
+                    text = Tasks.await(reading, OCR_SCREEN_MS * Math.max(1, Math.min(4, ocrReading.get())), TimeUnit.MILLISECONDS);
                 } catch (Throwable e) {
                     /* Anything at all -- out of memory with two readers, say -- costs this
                      * screen, never the chapter: its answer is still put in (as none), or the
                      * page would wait on it to the end of its time, and the site's next with it. */
                     Log.w(TAG, "Could not read a screen of the page", e);
                 } finally {
-                    part.recycle();
+                    /* The picture let go only once ML Kit is done with it. Given up on after
+                     * OCR_SCREEN_MS, a screen is still being read on ML Kit's own thread --
+                     * several books read by OCR at once queue there -- and a picture recycled
+                     * under it was native code reading freed memory: the app crashed (in
+                     * native code), three OCR books at a time on a Galaxy S23. */
+                    if (reading == null || reading.isComplete()) part.recycle();
+                    else reading.addOnCompleteListener(Runnable::run, (ignored) -> part.recycle());
                     synchronized (ocrBusyLock) { if (--ocrBusy == 0) ocrReadMs += System.currentTimeMillis() - ocrBusySince; }
                 }
                 final Object[] read = {text, base, partH, dpr, end, band, shown};
@@ -2221,6 +2299,12 @@ public class WebBridge {
         }
         void finish() {
             if (done.getCount() == 0) return;
+            if (ocrCounted) { ocrCounted = false; ocrReading.decrementAndGet(); }
+            // Its turn at OCR, or its place in line for one, given up.
+            main.post(() -> {
+                ocrTurns.remove(this);
+                if (ocrTurn == this) nextOcrTurn();
+            });
             if (view != null) {
                 view = null;
                 browserDone(this);

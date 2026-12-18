@@ -832,7 +832,9 @@ function fetchNative(method, url, { timeout = 90000, list = false, textOnly = fa
   // list whose "show more" is pressed, for as long as that takes (WebBridge);
   // a chapter read by OCR, three minutes more for the reading; a picture
   // book's episode, four more for walking through its pictures.
-  if (method === 'render') timeout = Math.max(timeout, press ? 16 * 60000 : 240000) + (ocr ? 180000 : 0) + (book ? 240000 : 0) + readWait;
+  // Read by OCR, also as long as its turn may take: one page at a time is read so, across every
+  // book downloading, and it may wait for others' (WebBridge, ocrTurn; OCR_TURN_MAX_MS).
+  if (method === 'render') timeout = Math.max(timeout, press ? 16 * 60000 : 240000) + (ocr ? 180000 + 10 * 60000 : 0) + (book ? 240000 : 0) + readWait;
   return new Promise((resolve, reject) => {
     if (!available()) {
       reject(new Error('Downloading needs the app: this copy of the reader cannot reach the web.'));

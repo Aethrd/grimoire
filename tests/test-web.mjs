@@ -2634,7 +2634,7 @@ await t('the delay is kept for every page -- retries too -- from when the last o
   const java = read('app/src/main/java/com/grimoire/ereader/WebBridge.java');
   assert.match(java, /private static final long RENDER_WAIT_MS = 180000;/);
   assert.match(java, /: holding \? RENDER_WAIT_MS : presses > 0 \? PRESS_MAX_MS : maxMs;/);
-  assert.match(read('app/src/main/assets/www/js/web.js'), /if \(method === 'render'\) timeout = Math\.max\(timeout, press \? 16 \* 60000 : 240000\) \+ \(ocr \? 180000 : 0\) \+ \(book \? 240000 : 0\) \+ readWait;/);
+  assert.match(read('app/src/main/assets/www/js/web.js'), /if \(method === 'render'\) timeout = Math\.max\(timeout, press \? 16 \* 60000 : 240000\) \+ \(ocr \? 180000 \+ 10 \* 60000 : 0\) \+ \(book \? 240000 : 0\) \+ readWait;/);
 });
 
 await t('a spinner left going once the chapter is there holds nothing; waiting and retries are said', async () => {
@@ -4030,7 +4030,8 @@ await t("a site's name stamped into its chapters is taken out; a site read in th
   assert.match(bridgeOcr, /final long turnBy = System\.currentTimeMillis\(\) \+ \(pressGap >= 0 \? PRESS_MAX_MS : RENDER_WAIT_MS\) \+ \(ocr \? OCR_MAX_MS : 0\) \+ \(pictureBook \? PB_MAX_MS : 0\) \+ readWait;/);
   assert.match(bridgeOcr, /if \(left <= 0\) throw new IOException\("the site's other page took too long"\);\s+renderingSites\.wait\(Math\.min\(left, 5000\)\);/);
   // A screen that fails in any way (an Error too) is put in as none: never a chapter waiting on it to its time limit.
-  assert.match(bridgeOcr, /\} catch \(Throwable e\) \{[\s\S]{0,400}\} finally \{\s+part\.recycle\(\);[\s\S]{0,300}main\.post\(\(\) -> ocrScreenRead\(index, read\)\);/);
+  // Its picture let go once ML Kit is done with it, even when given up on first.
+  assert.match(bridgeOcr, /\} catch \(Throwable e\) \{[\s\S]{0,400}\} finally \{[\s\S]{0,600}if \(reading == null \|\| reading\.isComplete\(\)\) part\.recycle\(\);[\s\S]{0,400}main\.post\(\(\) -> ocrScreenRead\(index, read\)\);/);
   // bookkor: its episode list, in the chapter's box, is not read on to the time limit nor kept: the chapter
   // ends at "다음 회차 더 보기" (spaces aside), no screen past it taken; bookkor only.
   assert.match(bridgeOcr, /BOOKKOR_HOST = java\.util\.regex\.Pattern\.compile\("\(\^\|\\\\\.\)bookkor\\\\\.com\$"\);/);
@@ -4535,6 +4536,21 @@ await t('the probe gives up at once on a list whose rows lead nowhere, and runs 
   assert.match(java, /if \(job != null && job\.probing && request\.isForMainFrame\(\)\) \{[\s\S]{0,240}return true;/);
   assert.match(java, /if \(scroll && !probed && probeScript\(\) != null/);
   assert.doesNotMatch(source, /fetch\(|XMLHttpRequest|sendBeacon|WebSocket/);
+});
+
+await t('OCR takes turns across books, a picture is let go only once ML Kit is done with it, and the wait counts as time on the page', () => {
+  const java = read('app/src/main/java/com/grimoire/ereader/WebBridge.java');
+  // A screen given up on is still being read: its picture recycled only on completion.
+  assert.match(java, /if \(reading == null \|\| reading\.isComplete\(\)\) part\.recycle\(\);\s+else reading\.addOnCompleteListener\(Runnable::run, \(ignored\) -> part\.recycle\(\)\);/);
+  assert.doesNotMatch(java, /\} finally \{\s+part\.recycle\(\);/);
+  // One page read by OCR at a time; the others wait their turn, on their own pages.
+  assert.match(java, /if \(ocrTurn != null && ocrTurn != this\) \{[\s\S]{0,260}ocrTurns\.add\(this\);/);
+  assert.match(java, /ocrTurns\.remove\(this\);\s+if \(ocrTurn == this\) nextOcrTurn\(\);/);
+  // The wait credited against the next delay, and given to the page on top of its time.
+  assert.match(java, /ocrTurnWaited \+= waited;\s+dwell \+= waited;/);
+  assert.match(java, /long left = began \+ given \+ waited - System\.currentTimeMillis\(\);/);
+  // And the app waits that long for it too.
+  assert.match(read('app/src/main/assets/www/js/web.js'), /\(ocr \? 180000 \+ 10 \* 60000 : 0\)/);
 });
 
 console.log(`\n${pass} assertions passed`);
