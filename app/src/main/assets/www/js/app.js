@@ -12496,8 +12496,10 @@ async function shortOf(bookId) {
   const chapters = await store.byIndex('chapters', 'bookId', bookId);
   // How each ends, from its text: one stopped mid-sentence is no uneven split.
   const text = (html) => String(html || '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&#160;/g, ' ').replace(/&[a-z]+;|&#\d+;/gi, '.');
-  // And one that is only the site's "Verifying access…": short, whatever is around it.
-  return web.shortChapters(chapters.map((chapter) => ({ ...chapter, cut: web.endsCut(text(chapter.html)), waiting: !!web.waitScreen(chapter.html) })));
+  // And one that is only the site's "Verifying access…" -- or bookkor's list of episodes with
+  // no chapter (web.listOnly; 6 to 26 in a row, too many for the chapters around to show it): short, whatever is around it.
+  return web.shortChapters(chapters.map((chapter) => ({ ...chapter, cut: web.endsCut(text(chapter.html)),
+    waiting: !!web.waitScreen(chapter.html) || web.listOnly(chapter.from, text(chapter.html)) })));
 }
 
 async function noteShort(book) {
@@ -12507,7 +12509,7 @@ async function noteShort(book) {
   const name = library.displayTitle(book);
   const waits = short.filter((chapter) => chapter.waiting).length;
   const said = waits === short.length
-    ? `“${name}”: ${short.length} chapter${short.length === 1 ? ' is' : 's are'} only the site's “please wait” page, not the chapter. `
+    ? `“${name}”: ${short.length} chapter${short.length === 1 ? ' is' : 's are'} only a page of the site's (“please wait”, or its list of episodes), not the chapter. `
       + 'Hold its cover and choose Fetch short chapters again.'
     : `“${name}”: ${short.length} chapter${short.length === 1 ? '' : 's'} came out much shorter than the rest — maybe cut off. `
     + 'Hold its cover and choose Fetch short chapters again.';

@@ -1925,6 +1925,16 @@ await t('bookkor: a page with its list of episodes and no chapter is never kept 
   assert.equal(web.listOnly('https://024.bookkor.com/x/1-ep-2', story), false);
   assert.equal(web.listOnly('https://024.bookkor.com/x/1-ep-2', `${story} ${list}`), false);
   assert.equal(web.listOnly('https://024.bookkor.com/x/1-ep-2', `1화 2화 3화 4화 5화를 다시 읽었다. ${story}`), false);
+  // Already in a book (a run of 26, too long for the chapters around to show it): offered to be fetched again, each one.
+  const good = `<p>${story}</p>`, bad = `<ul><li>${list.split(' 다음 회차 더 보기 ').join('</li><li>')}</li></ul>`;
+  const plain = (html) => html.replace(/<[^>]*>/g, ' ');
+  const book = Array.from({ length: 60 }, (_, index) => {
+    const html = index >= 20 && index < 46 ? bad : good;
+    return { index, title: `${index + 1}화`, html, words: plain(html).split(/\s+/).filter(Boolean).length, from: `https://024.bookkor.com/b/1-ep-${index + 1}` };
+  });
+  const flagged = web.shortChapters(book.map((c) => ({ ...c, cut: false, waiting: web.listOnly(c.from, plain(c.html)) })));
+  assert.deepEqual(flagged.map((c) => c.index), Array.from({ length: 26 }, (_, i) => 20 + i));
+  assert.match(read('app/src/main/assets/www/js/app.js'), /waiting: !!web\.waitScreen\(chapter\.html\) \|\| web\.listOnly\(chapter\.from, text\(chapter\.html\)\) \}\)\)\);/);
   // Thrown as a page whose chapter had not come: read again, more patiently, never kept.
   const webJs = read('app/src/main/assets/www/js/web.js');
   assert.match(webJs, /if \(listOnly\(page\.url, text\)\) \{\s+throw Object\.assign\(new Error\('the site sent its list of episodes without the chapter — held back, most likely for asking too often'\), \{ notLoaded: true, siteFailed: true \}\);/);
