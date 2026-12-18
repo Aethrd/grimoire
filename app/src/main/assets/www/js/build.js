@@ -573,6 +573,17 @@ export async function build({
     let parsed;
     // How this website's pages are going, for the time-left estimate.
     const partStats = {};
+    /* The book's last five chapters before this download (one carried on): what its
+     * first chapters are measured against for coming out short (web.js, usualChars),
+     * so a download paused and carried on is judged from its first chapter, not
+     * after five more. */
+    const earlier = [];
+    if (part.web) {
+      for (let i = Math.max(0, index - 5); i < index; i += 1) {
+        const kept = await store.get('chapters', [bookId, i]).catch(() => null);
+        if (kept?.html) earlier.push({ html: kept.html });
+      }
+    }
     try {
       parsed = part.web
         ? await readPages(part.web.links, {
@@ -585,6 +596,7 @@ export async function build({
           gap: part.web.gap,
           jitter: part.web.jitter,
           patience: part.web.patience,
+          earlier,
           shouldStop: pausing,
           onChapter,
           onImage,

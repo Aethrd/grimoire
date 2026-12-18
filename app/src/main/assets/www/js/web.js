@@ -3447,6 +3447,9 @@ export async function readPages(links, {
    * how many requests have been made and chapters settled, the pauses taken
    * between tries, and how much slower the site asked it to go. */
   stats = null,
+  /* The chapters before these in the book (one carried on), as { html }: the first
+   * of these is measured against them for coming out short, not only after five. */
+  earlier = [],
 } = {}) {
   const wait = { ...PATIENCE, ...patience };
   if (stats) Object.assign(stats, { requests: 0, times: [], dwells: [], chapters: 0, napMs: 0, slower: 1 });
@@ -3620,7 +3623,7 @@ export async function readPages(links, {
             : { kind: 'read', name: nameOf(link, at) },
         });
         if (paced === fetchPage) say(link.url);
-        return await readPage(link, at, { pictures, fetchPage: paced, chapterUrls, listedNumbers, thinAs, usual: usualChars(chapters), shortAs });
+        return await readPage(link, at, { pictures, fetchPage: paced, chapterUrls, listedNumbers, thinAs, usual: usualChars([...(Array.isArray(earlier) ? earlier : []), ...chapters]), shortAs });
       } catch (error) {
         if (error?.paused) throw error;
         // Short: how, so the next try can see whether it came the same.

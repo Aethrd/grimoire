@@ -2000,6 +2000,22 @@ await t('a chapter a third or less of the five before it is read again; the same
   // Before five have come: not judged (the reader looks those over).
   ({ got, asked } = await run({ 3: () => 15 }));
   assert.equal(asked.filter((u) => u.endsWith('/3')).length, 1);
+  // A book carried on: judged from its first chapter against the book's last five before the download.
+  const earlier = Array.from({ length: 5 }, (_, i) => ({ html: page(90 + i, 150) }));
+  {
+    const asked2 = [];
+    const fetchPage = async (url) => {
+      const n = Number(url.split('/').pop());
+      const tries = asked2.filter((u) => u === url).length;
+      asked2.push(url);
+      return { url, blob: new Blob([page(n, n === 1 && tries === 0 ? 15 : 150)]), type: 'text/html' };
+    };
+    const carried = await web.readPages(links.slice(0, 3), { fetchPage, gap: 0, pictures: false, patience: quick, earlier });
+    assert.equal(carried.chapters.length, 3);
+    assert.equal(asked2.filter((u) => u.endsWith('/1')).length, 2, 'the first chapter after carrying on was not judged');
+  }
+  assert.match(read('app/src/main/assets/www/js/build.js'), /for \(let i = Math\.max\(0, index - 5\); i < index; i \+= 1\) \{\s+const kept = await store\.get\('chapters', \[bookId, i\]\)/);
+  assert.match(read('app/src/main/assets/www/js/build.js'), /patience: part\.web\.patience,\s+earlier,/);
   // Shorter, but more than a third of the usual: a chapter, not asked again.
   ({ got, asked } = await run({ 7: () => 60 }));
   assert.equal(asked.filter((u) => u.endsWith('/7')).length, 1);
