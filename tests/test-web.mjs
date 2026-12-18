@@ -1971,6 +1971,42 @@ await t('bookkor: a list-only page is asked again with everything let in, and wh
   assert.ok(reasons.every((reason) => !/“[^”]*\d+화[^”]*”/.test(reason)), JSON.stringify(reasons));
 });
 
+await t('a chapter a third or less of the five before it is read again; the same again, it is kept; the first five are the reader\'s', async () => {
+  const para = (n, words) => `<p>${Array.from({ length: words }, (_, i) => `word${n}x${i}`).join(' ')}</p>`;
+  const page = (n, words) => `<html><body><article><h1>Chapter ${n}</h1>${para(n, words)}</article></body></html>`;
+  const links = Array.from({ length: 8 }, (_, i) => ({ url: `https://short.example/c/${i + 1}`, text: `Chapter ${i + 1}` }));
+  const quick = { retry: 0, refresh: [0], backoff: [0, 0], cool: 0 };
+  const run = async (sizes) => {
+    const asked = [];
+    const fetchPage = async (url) => {
+      const n = Number(url.split('/').pop());
+      const tries = asked.filter((u) => u === url).length;
+      asked.push(url);
+      const words = typeof sizes[n] === 'function' ? sizes[n](tries) : (sizes[n] ?? 150);
+      return { url, blob: new Blob([page(n, words)]), type: 'text/html' };
+    };
+    const got = await web.readPages(links, { fetchPage, gap: 0, pictures: false, patience: quick });
+    return { got, asked };
+  };
+  // Chapter 7 caught short once (a tenth of the rest), whole the next time: the whole one kept.
+  let { got, asked } = await run({ 7: (tries) => (tries === 0 ? 15 : 150) });
+  assert.equal(got.chapters.length, 8);
+  assert.equal(asked.filter((u) => u.endsWith('/7')).length, 2);
+  assert.ok(got.chapters[6].words > 100);
+  // Short the same each time: how the site has it -- kept, the download going on.
+  ({ got, asked } = await run({ 7: () => 15 }));
+  assert.equal(got.chapters.length, 8);
+  assert.equal(asked.filter((u) => u.endsWith('/7')).length, 2);
+  // Before five have come: not judged (the reader looks those over).
+  ({ got, asked } = await run({ 3: () => 15 }));
+  assert.equal(asked.filter((u) => u.endsWith('/3')).length, 1);
+  // Shorter, but more than a third of the usual: a chapter, not asked again.
+  ({ got, asked } = await run({ 7: () => 60 }));
+  assert.equal(asked.filter((u) => u.endsWith('/7')).length, 1);
+  assert.equal(web.usualChars([{ html: '<p>ab cd</p>' }]), 0);
+  assert.equal(web.usualChars(Array.from({ length: 6 }, (_, i) => ({ html: `<p>${'x'.repeat(i === 0 ? 1000 : 10)}</p>` }))), 10);
+});
+
 /* ── We Tried TLS: its list from its own API ──────────────────────────── */
 {
   const SERIES = 'https://wetriedtls.com/series/regression-is-too-much';

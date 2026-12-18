@@ -2795,6 +2795,11 @@ export async function readPage(link, index, {
   pictures = true, fetchPage = download, chapterUrls = null, listedNumbers = null,
   // How it came out short the last time it was read (see `thin` below), if it did.
   thinAs = '',
+  /* The chapters just before it, their length on average (characters, spaces aside):
+   * 0 until there are five. And how short this one came the last time it was read
+   * against them (see `shortOf` below), if it did. */
+  usual = 0,
+  shortAs = 0,
 } = {}) {
   // A picture book's site (manga, webtoons): its episodes are their pictures, nothing else.
   if (isPictureBook(link.url)) return readPicturePage(link, index, { fetchPage });
@@ -3041,6 +3046,22 @@ export async function readPage(link, index, {
     body = `<p>Nothing readable came from this page: ${escapeHtml(page.url)}</p>`;
     text = '';
   }
+  /* A third or less of the five chapters before it, on average: a chapter caught
+   * short -- the page half there, or something else in its place -- not kept as
+   * it came. Asked for again, more patiently, as a page not yet loaded is; come the
+   * same length again (within a twentieth), it is how the site has it -- an
+   * author's notice, a short chapter -- and kept. Never before five chapters have
+   * come in this download (those are the reader's to look over), nor a page of
+   * several chapters, nor a chapter of pictures. */
+  const size = charsOf(text);
+  if (usual > 0 && !several && !(pictures && images.length) && size <= usual / 3) {
+    const same = shortAs > 0 && Math.abs(size - shortAs) <= Math.max(20, shortAs / 20);
+    if (!same) {
+      askAgain(link.url);
+      throw Object.assign(new Error(`it came out much shorter than the chapters before it — ${size.toLocaleString()} characters, `
+        + `against about ${Math.round(usual).toLocaleString()} — so it is read again`), { notLoaded: true, short: Math.max(1, size) });
+    }
+  }
   const chapter = {
     index, title, fromToc: true, html: body, words: countWords(text, lang), url: page.url, from: link.url,
     ...(own !== null ? { number: own } : {}),
@@ -3235,6 +3256,17 @@ export function listOnly(url, text) {
    * names other episodes, has hundreds of its own. */
   const rest = all.replace(/다음\s*회차\s*더\s*보기/g, ' ').replace(/\d+\s*화(?=\s|$)/g, ' ').split(/\s+/).filter(Boolean);
   return new Set(rest).size <= 12;
+}
+
+/** A chapter's length as the short check measures it: its characters, spaces aside. */
+export const charsOf = (text) => String(text || '').replace(/\s+/g, '').length;
+
+/** The five chapters before, their length on average from their kept HTML (0: fewer than five). */
+export function usualChars(chapters) {
+  const last = (chapters || []).slice(-5);
+  if (last.length < 5) return 0;
+  const sizes = last.map((chapter) => charsOf(String(chapter?.html || '').replace(/<[^>]*>/g, ' ').replace(/&[#a-z0-9]+;/gi, 'x')));
+  return sizes.reduce((sum, n) => sum + n, 0) / sizes.length;
 }
 
 /** A pause cut short the moment `stop` says so (Pause & keep). */
@@ -3565,6 +3597,7 @@ export async function readPages(links, {
     let uncounted = 0;
     let cooled = false;
     let thinAs = '';
+    let shortAs = 0;
     while (true) {
       if (at > stopAt) throw new Error('stopped');
       await whenOnScreen();
@@ -3587,11 +3620,12 @@ export async function readPages(links, {
             : { kind: 'read', name: nameOf(link, at) },
         });
         if (paced === fetchPage) say(link.url);
-        return await readPage(link, at, { pictures, fetchPage: paced, chapterUrls, listedNumbers, thinAs });
+        return await readPage(link, at, { pictures, fetchPage: paced, chapterUrls, listedNumbers, thinAs, usual: usualChars(chapters), shortAs });
       } catch (error) {
         if (error?.paused) throw error;
         // Short: how, so the next try can see whether it came the same.
         thinAs = error?.thin || '';
+        shortAs = error?.short || 0;
         // Blocked, or its text scrambled: not asked again, and the download stops here.
         // So with a site's own access check that wants a person: asking again only asks the site again.
         if (blocked(error) || scrambled(error) || accessCheck(error)) throw Object.assign(error, { tries: tries + 1 });
