@@ -45,6 +45,12 @@ import android.webkit.WebView;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * The only native surface exposed to the reader. Everything here is callable
@@ -716,6 +722,7 @@ public class GrimoireBridge {
     @JavascriptInterface
     public String lastExit() {
         if (Build.VERSION.SDK_INT < 30) return null;
+        nativeCrashReport();
         try {
             android.app.ActivityManager manager = (android.app.ActivityManager) activity.getSystemService(Context.ACTIVITY_SERVICE);
             if (manager == null) return null;
@@ -763,6 +770,107 @@ public class GrimoireBridge {
             Log.w(TAG, "No exit reasons", e);
         }
         return null;
+    }
+
+    /**
+     * A crash in native code (the web engine, OCR, the graphics driver) never reaches
+     * the app's own crash report: the process is gone before Java hears of it. Android
+     * keeps what it saw (a tombstone: the signal, the abort message, each thread's
+     * stack), and here the newest one not yet read is turned into a report of the
+     * app's own -- what aborted, in which library, on which thread -- and left where
+     * lastCrash finds it, for Settings' "Last crash" to show and copy. The tombstone
+     * is a protocol buffer from Android 12 on: its words are read out as the runs of
+     * text in it, which is all a report needs. Called before lastCrash, once a launch.
+     */
+    private void nativeCrashReport() {
+        if (Build.VERSION.SDK_INT < 30) return;
+        try {
+            android.app.ActivityManager manager = (android.app.ActivityManager) activity.getSystemService(Context.ACTIVITY_SERVICE);
+            if (manager == null) return;
+            android.content.SharedPreferences prefs = activity.getSharedPreferences("work", Context.MODE_PRIVATE);
+            long seen = prefs.getLong("nativeTraceSeen", 0);
+            for (android.app.ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(activity.getPackageName(), 0, 5)) {
+                if (exit.getTimestamp() <= seen) break;
+                if (!activity.getPackageName().equals(exit.getProcessName())) continue;
+                if (exit.getReason() != android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) continue;
+                prefs.edit().putLong("nativeTraceSeen", exit.getTimestamp()).apply();
+                String report;
+                try (InputStream in = exit.getTraceInputStream()) {
+                    report = in == null ? null : tombstoneReport(in, exit);
+                }
+                if (report == null) return;
+                File file = GrimoireApp.crashFile(activity);
+                // A Java crash's own report, if there is one, is the better one.
+                if (file.exists()) return;
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+                    out.write(report.getBytes(StandardCharsets.UTF_8));
+                }
+                return;
+            }
+        } catch (Throwable e) {
+            Log.w(TAG, "No native crash report", e);
+        }
+    }
+
+    /* What in a tombstone says why: the abort message and signal, which libraries
+     * were on the stacks (most often first), the threads, and the functions. */
+    private static final Pattern WHY = Pattern.compile(
+            "(?i)check failed|fatal|abort|out of memory|\\boom\\b|sig(?:abrt|segv|bus|ill|fpe|trap|sys)|fault addr|null pointer|cause:|terminating|exception");
+    private static final Pattern LIBRARY = Pattern.compile("([A-Za-z0-9_.+-]+\\.(?:so|apk|oat|odex|vdex))\\b");
+
+    static String tombstoneReport(InputStream in, android.app.ApplicationExitInfo exit) throws IOException {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        byte[] buffer = new byte[16384];
+        for (int n; (n = in.read(buffer)) > 0 && bytes.size() < 4 * 1024 * 1024; ) bytes.write(buffer, 0, n);
+        List<String> words = textRuns(bytes.toByteArray(), 5);
+        if (words.isEmpty()) return null;
+        java.util.LinkedHashSet<String> why = new java.util.LinkedHashSet<>();
+        java.util.LinkedHashSet<String> threads = new java.util.LinkedHashSet<>();
+        java.util.LinkedHashSet<String> functions = new java.util.LinkedHashSet<>();
+        Map<String, Integer> libraries = new HashMap<>();
+        for (String word : words) {
+            if (WHY.matcher(word).find() && word.length() <= 400 && why.size() < 12) why.add(word);
+            java.util.regex.Matcher library = LIBRARY.matcher(word);
+            while (library.find()) libraries.merge(library.group(1), 1, Integer::sum);
+            if (word.length() <= 40 && word.matches("(?i).*(thread|main|cr[a-z]+main|chrome_|binder|mlkit|vision|render|gpu|jit|hwui|ocr).*")
+                    && !word.contains("/") && threads.size() < 16) threads.add(word);
+            if (word.length() <= 200 && (word.contains("::") || word.startsWith("_Z") || word.startsWith("Java_"))
+                    && functions.size() < 30) functions.add(word);
+        }
+        List<Map.Entry<String, Integer>> ranked = new ArrayList<>(libraries.entrySet());
+        ranked.sort((a, b) -> b.getValue() - a.getValue());
+        StringBuilder out = new StringBuilder();
+        out.append("Native crash (").append(exit.getDescription() == null ? "no description" : exit.getDescription()).append(") ")
+                .append(new java.util.Date(exit.getTimestamp())).append('\n');
+        out.append("Error: in native code").append(ranked.isEmpty() ? "" : " -- most on the stacks: " + ranked.get(0).getKey()).append('\n');
+        if (exit.getPss() > 0) out.append("Memory in use: ").append(exit.getPss() >> 10).append(" MB\n");
+        if (!why.isEmpty()) out.append("\nWhy:\n").append(String.join("\n", why)).append('\n');
+        if (!ranked.isEmpty()) {
+            out.append("\nLibraries on the stacks:\n");
+            for (int i = 0; i < Math.min(10, ranked.size()); i++) {
+                out.append(ranked.get(i).getKey()).append(" x").append(ranked.get(i).getValue()).append('\n');
+            }
+        }
+        if (!threads.isEmpty()) out.append("\nThreads:\n").append(String.join(", ", threads)).append('\n');
+        if (!functions.isEmpty()) out.append("\nFunctions:\n").append(String.join("\n", functions)).append('\n');
+        // lastCrash reads up to 8 KB.
+        return out.length() > 8000 ? out.substring(0, 8000) : out.toString();
+    }
+
+    /** The runs of readable text in binary data, at least `least` long, in order. */
+    static List<String> textRuns(byte[] data, int least) {
+        List<String> runs = new ArrayList<>();
+        int start = -1;
+        for (int i = 0; i <= data.length; i++) {
+            int b = i < data.length ? data[i] & 0xff : 0;
+            boolean text = b >= 0x20 && b < 0x7f || b == '\t';
+            if (text && start < 0) start = i;
+            if (!text && start >= 0) {
+                if (i - start >= least) runs.add(new String(data, start, i - start, StandardCharsets.US_ASCII).trim());
+                start = -1;
+            }
+        }
+        return runs;
     }
 
     /** What was under way when the app was last cut off, once; null if it finished. */
