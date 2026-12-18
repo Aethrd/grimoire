@@ -1208,6 +1208,48 @@ function kakuyomuContents(doc, pageUrl) {
   return links.length ? links : null;
 }
 
+/* ── rows that lead somewhere with no link ────────────────────────────
+ *
+ * A contents page whose chapters are rows to tap, not links: a <tr> or a
+ * <div> with onclick="location.href='/viewer/123'", a <li data-href="…">, an
+ * <a href="javascript:goTo('/read/5')">. A reader taps one and is taken
+ * there; the address is in the page all along, only not in an href. Read
+ * from where it is, these are listed as links are, in their place on the
+ * page. A row the hidden renderer clicked to find where it leads (probe.js)
+ * is marked data-grimoire-href, and read the same way. A row inside a real
+ * link, or holding one, is that link's: listed once, as the link. */
+const LEADS_TO = ['data-grimoire-href', 'data-href', 'data-url', 'data-link', 'data-path'];
+const CLICK_SCRIPT = [
+  /(?:^|[^\w.])(?:window\.|document\.|self\.|top\.)?location(?:\.href)?\s*=\s*(['"`])([^'"`]+)\1/,
+  /location\.(?:assign|replace)\(\s*(['"`])([^'"`]+)\1/,
+  /window\.open\(\s*(['"`])([^'"`]+)\1/,
+  /(?:navigate|navigateTo|router\.push|router\.replace|push|goTo|go|goto|move|moveTo)\(\s*(['"`])((?:https?:\/\/|\.{0,2}\/)[^'"`]*)\1/i,
+];
+const NOT_A_ROW = /^(IMG|PICTURE|SOURCE|VIDEO|AUDIO|IFRAME|SCRIPT|STYLE|LINK|META|INPUT|SVG)$/;
+const realHref = (anchor) => {
+  const href = (anchor?.getAttribute('href') || '').trim();
+  return !!href && !href.startsWith('#') && !/^javascript:/i.test(href);
+};
+
+/** Where a row that is no link leads, as its own markup says; null when it does not say. */
+export function rowTarget(node) {
+  if (NOT_A_ROW.test(node.tagName)) return null;
+  for (const name of LEADS_TO) {
+    const value = (node.getAttribute(name) || '').trim();
+    if (value && !/^javascript:/i.test(value) && fileKind(value.split(/[?#]/)[0]) !== 'picture') return value;
+  }
+  let code = node.getAttribute('onclick') || '';
+  const href = node.tagName === 'A' ? (node.getAttribute('href') || '').trim() : '';
+  if (/^javascript:/i.test(href)) {
+    try { code += ` ${decodeURIComponent(href.slice(11))}`; } catch { code += ` ${href.slice(11)}`; }
+  }
+  for (const pattern of CLICK_SCRIPT) {
+    const found = pattern.exec(code);
+    if (found) return found[2];
+  }
+  return null;
+}
+
 export function linksOf(html, pageUrl) {
   const doc = parseHtml(html);
   const declared = doc.querySelector('base[href]')?.getAttribute('href');
@@ -1218,8 +1260,16 @@ export function linksOf(html, pageUrl) {
   const seen = new Map();
   const links = [];
   const contexts = contextOf(doc);
-  for (const anchor of doc.querySelectorAll('a[href]')) {
-    const raw = (anchor.getAttribute('href') || '').trim();
+  for (const anchor of doc.querySelectorAll(`a[href], [onclick], ${LEADS_TO.map((name) => `[${name}]`).join(', ')}`)) {
+    /* A link, or a row that says where it leads (rowTarget). A row in or around
+     * a real link is that link's, and listed as it. */
+    const isLink = anchor.tagName === 'A' && realHref(anchor);
+    if (!isLink) {
+      const link = anchor.closest('a[href]');
+      if (link && link !== anchor && realHref(link)) continue;
+      if ([...anchor.querySelectorAll('a[href]')].some(realHref)) continue;
+    }
+    const raw = isLink ? (anchor.getAttribute('href') || '').trim() : (rowTarget(anchor) || '');
     if (!raw || raw.startsWith('#') || /^(javascript|mailto|tel|data|sms):/i.test(raw)) continue;
     let url;
     try { url = new URL(raw, base); } catch { continue; }

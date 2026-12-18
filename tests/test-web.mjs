@@ -4434,4 +4434,107 @@ await t('Wi-Fi back: asked between pages, and said', async () => {
   } finally { net.restore(); }
 });
 
+/* ── chapters that are rows to tap, not links ──────────────────────────── */
+
+await t('rows that say where they lead are listed as links, in their place, once each', async () => {
+  const page = `<!doctype html><html><body>
+  <a href="/novel/7">The book</a>
+  <table class="episodes">
+    <tr onclick="location.href='/viewer/101'"><td>1화</td><td>The first night</td></tr>
+    <tr onclick="javascript:window.location = '/viewer/102';"><td>2화</td><td>The second</td></tr>
+  </table>
+  <ul>
+    <li data-href="/viewer/103">3화 The third</li>
+    <li><a href="javascript:goTo('/viewer/104')">4화 The fourth</a></li>
+    <li onclick="window.open('/viewer/105', '_self')">5화 The fifth</li>
+    <li data-grimoire-href="https://site.example/viewer/106">6화 Found by clicking</li>
+    <li onclick="location.href='/viewer/107'"><a href="/viewer/107">7화 A row around its own link</a></li>
+    <li onclick="openViewer(108)">8화 A script with no address in it</li>
+  </ul>
+  <img data-url="/pics/cover.jpg" alt="cover">
+  <div data-url="/viewer/109" class="row"><span>9화</span> <span>The ninth</span></div>
+  </body></html>`;
+  const { links } = web.linksOf(page, 'https://site.example/novel/7/list');
+  const urls = links.map((link) => link.url.replace('https://site.example', ''));
+  assert.deepEqual(urls, ['/novel/7', '/viewer/101', '/viewer/102', '/viewer/103', '/viewer/104', '/viewer/105', '/viewer/106', '/viewer/107', '/viewer/109']);
+  // Named as a person reads the row.
+  assert.equal(links[1].text, '1화 The first night');
+  assert.equal(links.find((link) => link.url.endsWith('/viewer/107')).text, '7화 A row around its own link');
+  assert.equal(web.rowTarget(new window.DOMParser().parseFromString('<li onclick="openViewer(108)">x</li>', 'text/html').querySelector('li')), null);
+});
+
+await t('the probe clicks a script-built list\u2019s chapter rows, notes where each would go, and goes nowhere', async () => {
+  const source = read('app/src/main/assets/www/js/probe.js');
+  const { JSDOM } = await import('jsdom');
+  const dom = new JSDOM(`<!doctype html><html><body>
+    <header><div style="cursor:pointer" class="me">1화 in the header is never clicked</div></header>
+    <div id="list" style="cursor:pointer">
+      <div class="row" data-n="1" style="cursor:pointer"><span>1화</span> <span>Bad bones</span></div>
+      <div class="row" data-n="2" style="cursor:pointer"><span>2화</span> <span>Blood</span></div>
+      <div class="row" data-n="3" style="cursor:pointer"><span>Chapter 3</span></div>
+      <button class="row" data-n="4">Delete chapter 4</button>
+      <div class="row" data-n="5" role="button">5화 opens a new window</div>
+      <div class="row" data-n="6" style="cursor:pointer">6화 a hash route</div>
+      <div class="row" data-n="7" style="cursor:pointer">7화 opens a dialog, goes nowhere</div>
+      <a href="/read/8"><div class="row" data-n="8">8화 a real link</div></a>
+    </div></body></html>`, { url: 'https://spa.example/book/9' });
+  const w = dom.window;
+  const clicked = [];
+  let deleted = false;
+  w.document.getElementById('list').addEventListener('click', (event) => {
+    const row = event.target.closest('.row');
+    if (!row) return;
+    const n = Number(row.dataset.n);
+    clicked.push(n);
+    if (n === 4) { deleted = true; return; }
+    if (n === 5) { w.open(`/read/${n}`); return; }
+    if (n === 6) { w.location.hash = `#/read/${n}`; return; }
+    if (n === 7) { w.document.body.insertAdjacentHTML('beforeend', '<dialog open>details</dialog>'); return; }
+    // A router: the address put in history, then the view drawn.
+    w.history.pushState({}, '', `/read/${n}`);
+    w.document.getElementById('list').remove();
+  });
+  const pushBefore = w.history.pushState;
+  new Function('window', 'document', 'history', 'location', 'getComputedStyle', 'MouseEvent', 'URL', source)(
+    w, w.document, w.history, w.location, w.getComputedStyle.bind(w), w.MouseEvent, w.URL);
+  const until = Date.now() + 10000;
+  while (w.__gProbe.state !== 'done' && Date.now() < until) await new Promise((r) => setTimeout(r, 30));
+  assert.equal(w.__gProbe.state, 'done');
+  // Nowhere gone: the same address, the list still there, history as it was.
+  assert.equal(w.location.href, 'https://spa.example/book/9');
+  assert.ok(w.document.getElementById('list'));
+  assert.equal(w.history.pushState, pushBefore);
+  // Never a control that changes something; never a row already a link.
+  assert.equal(deleted, false);
+  assert.ok(!clicked.includes(4) && !clicked.includes(8));
+  const marked = Object.fromEntries([...w.document.querySelectorAll('[data-grimoire-href]')].map((row) => [row.dataset.n, row.getAttribute('data-grimoire-href')]));
+  assert.deepEqual(marked, { 1: 'https://spa.example/read/1', 2: 'https://spa.example/read/2', 3: 'https://spa.example/read/3', 5: 'https://spa.example/read/5' });
+  // And then read as links, in order, with the real one.
+  const { links } = web.linksOf(w.document.documentElement.outerHTML, 'https://spa.example/book/9');
+  assert.deepEqual(links.map((link) => link.url.replace('https://spa.example', '')), ['/read/1', '/read/2', '/read/3', '/read/5', '/read/8']);
+});
+
+await t('the probe gives up at once on a list whose rows lead nowhere, and runs only in the renderer, network shut', async () => {
+  const source = read('app/src/main/assets/www/js/probe.js');
+  const { JSDOM } = await import('jsdom');
+  const rows = Array.from({ length: 30 }, (_, i) => `<div class="row" style="cursor:pointer">${i + 1}화 nothing</div>`).join('');
+  const dom = new JSDOM(`<!doctype html><html><body><div id="list">${rows}</div></body></html>`, { url: 'https://quiet.example/' });
+  const w = dom.window;
+  let clicks = 0;
+  w.document.getElementById('list').addEventListener('click', () => { clicks += 1; });
+  new Function('window', 'document', 'history', 'location', 'getComputedStyle', 'MouseEvent', 'URL', source)(
+    w, w.document, w.history, w.location, w.getComputedStyle.bind(w), w.MouseEvent, w.URL);
+  const until = Date.now() + 10000;
+  while (w.__gProbe.state !== 'done' && Date.now() < until) await new Promise((r) => setTimeout(r, 30));
+  assert.equal(w.__gProbe.state, 'done');
+  assert.equal(clicks, 8);
+  // The reader never loads it; the renderer runs it on contents pages, with every request answered empty.
+  assert.doesNotMatch(read('app/src/main/assets/www/index.html'), /probe\.js/);
+  const java = read('app/src/main/java/com/grimoire/ereader/WebBridge.java');
+  assert.match(java, /if \(job\.probing\) \{\s+if \(request\.isForMainFrame\(\)\) job\.probeLost = true;\s+return new WebResourceResponse/);
+  assert.match(java, /if \(job != null && job\.probing && request\.isForMainFrame\(\)\) \{[\s\S]{0,240}return true;/);
+  assert.match(java, /if \(scroll && !probed && probeScript\(\) != null/);
+  assert.doesNotMatch(source, /fetch\(|XMLHttpRequest|sendBeacon|WebSocket/);
+});
+
 console.log(`\n${pass} assertions passed`);

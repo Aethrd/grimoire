@@ -1246,6 +1246,14 @@ public class WebBridge {
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
+            /* Clicking a contents page's rows to see where they lead (probe.js):
+             * where the page would go is handed to the probe, and not gone to. */
+            Rendering job = b.current;
+            if (job != null && job.probing && request.isForMainFrame()) {
+                v.evaluateJavascript("window.__gProbe&&window.__gProbe.nav==null&&(window.__gProbe.nav="
+                        + JSONObject.quote(request.getUrl().toString()) + ")", null);
+                return true;
+            }
             // Redirects within the web are followed; anything that would leave
             // it (an app link, a store) is not.
             String s = request.getUrl().getScheme();
@@ -1288,6 +1296,14 @@ public class WebBridge {
                 return "about".equalsIgnoreCase(s) ? null
                         : new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
             }
+            /* While a contents page's rows are clicked (probe.js): every request the page
+             * makes is answered here, with nothing. The site is asked for nothing at all;
+             * a main-frame load that got past shouldOverrideUrlLoading (a form's POST)
+             * marks the page lost, and the copy taken before the clicking is used. */
+            if (job.probing) {
+                if (request.isForMainFrame()) job.probeLost = true;
+                return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+            }
             if (request.isForMainFrame()) return null;
             String host = request.getUrl().getHost();
             if (host == null || ALLOWED_ELSEWHERE.contains(host.toLowerCase(Locale.ROOT))) return null;
@@ -1312,6 +1328,7 @@ public class WebBridge {
         public void onPageStarted(WebView v, String url, Bitmap favicon) {
             Rendering job = reading(url);
             if (job == null) return;
+            if (job.probing) { job.probeLost = true; return; }
             job.finalUrl = url;
             String moved = siteOf(Uri.parse(url).getHost());
             if (moved != null) job.site = moved;
@@ -1326,6 +1343,7 @@ public class WebBridge {
         public void onPageCommitVisible(WebView v, String url) {
             Rendering job = reading(url);
             if (job == null) return;
+            if (job.probing || job.probeLost) return;
             job.visible = true;
             job.begin();
         }
@@ -1334,6 +1352,7 @@ public class WebBridge {
         public void onPageFinished(WebView v, String url) {
             Rendering job = reading(url);
             if (job == null) return;
+            if (job.probing || job.probeLost) return;
             job.finalUrl = url;
             job.pageFinished();
         }
@@ -1412,6 +1431,13 @@ public class WebBridge {
         final CountDownLatch done = new CountDownLatch(1);
         /** The page as evaluateJavascript gave it: a JSON string, decoded off the main thread. */
         volatile String raw;
+        /* A contents page's rows being clicked to see where they lead (probe.js): every
+         * request answered with nothing, every navigation turned back. The page as it
+         * stood before is kept, should the clicking lose it. */
+        volatile boolean probing;
+        volatile boolean probeLost;
+        private String beforeProbe;
+        private long probeBegan;
         volatile String error;
         volatile String finalUrl;
         volatile int mainStatus;
@@ -1759,7 +1785,57 @@ public class WebBridge {
                 });
                 return;
             }
+            if (scroll && !probed && probeScript() != null && !checkingAccess && !lastShape.contains("|checking|")) {
+                probed = true;
+                probe();
+                return;
+            }
             copyPage();
+        }
+
+        /* ── a contents page's rows that are no links ─────────────────────
+         *
+         * Rows a script makes clickable, with no address in the page: each
+         * clicked once with the network shut (see probing), where it would go
+         * noted on it (data-grimoire-href), and the page then copied as ever --
+         * web.js lists those as links. The page as it stood is copied first,
+         * and used if the clicking loses it. Never more than PROBE_MAX_MS. */
+        private boolean probed;
+
+        private void probe() {
+            if (view == null) return;
+            view.evaluateJavascript(FLATTEN + "'<!DOCTYPE html>'+document.documentElement.outerHTML", (value) -> {
+                if (view == null || done.getCount() == 0) return;
+                beforeProbe = value;
+                probing = true;
+                probeBegan = System.currentTimeMillis();
+                view.evaluateJavascript(probeScript(), (ignored) -> main.postDelayed(this::watchProbe, PROBE_POLL_MS));
+            });
+        }
+
+        private void watchProbe() {
+            if (view == null || done.getCount() == 0) return;
+            if (probeLost) {
+                probing = false;
+                Log.i(TAG, "Clicking a contents page's rows left it; its copy from before is used");
+                raw = beforeProbe;
+                finish();
+                return;
+            }
+            view.evaluateJavascript(PROBE_STATE, (state) -> {
+                if (view == null || done.getCount() == 0) return;
+                boolean over = System.currentTimeMillis() - probeBegan > PROBE_MAX_MS;
+                if (!probeLost && !over && state != null && state.contains("running")) {
+                    main.postDelayed(this::watchProbe, PROBE_POLL_MS);
+                    return;
+                }
+                if (probeLost) { watchProbe(); return; }
+                view.evaluateJavascript(PROBE_STOP, (stopped) -> {
+                    probing = false;
+                    if (probeLost) { raw = beforeProbe; finish(); return; }
+                    copyPage();
+                });
+            });
         }
 
         /* The episode read as a reader reads it: scrolled through, each picture waited
@@ -2550,6 +2626,27 @@ public class WebBridge {
             + "var all=document.querySelectorAll('div,main,article,section');"
             + "for(var i=0;i<all.length&&i<4000;i++){var e=all[i];if(e.scrollHeight>e.clientHeight+200&&e.clientHeight>200){"
             + "var o=getComputedStyle(e).overflowY;if(o==='auto'||o==='scroll')e.scrollTop=e.scrollHeight;}}}catch(x){}})();";
+
+    /** The probe of a contents page's clickable rows (assets www/js/probe.js), read once. */
+    private static volatile String probeSource;
+    private static final long PROBE_POLL_MS = 150;
+    private static final long PROBE_MAX_MS = 35000;
+    private static final String PROBE_STATE = "(function(){return window.__gProbe?window.__gProbe.state:'none';})()";
+    private static final String PROBE_STOP = "(function(){if(window.__gProbe)window.__gProbe.stop=true;return 1;})()";
+
+    private String probeScript() {
+        if (probeSource != null) return probeSource.isEmpty() ? null : probeSource;
+        try (InputStream in = activity.getAssets().open("www/js/probe.js")) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
+            probeSource = out.toString("UTF-8");
+        } catch (IOException e) {
+            Log.w(TAG, "No probe of clickable rows in this build", e);
+            probeSource = "";
+        }
+        return probeSource.isEmpty() ? null : probeSource;
+    }
 
     static final String FLATTEN = "(function(){try{var put=function(root){var all=root.querySelectorAll('*');"
             + "for(var i=0;i<all.length&&i<20000;i++){var e=all[i],r=e.shadowRoot;if(!r)continue;put(r);"
