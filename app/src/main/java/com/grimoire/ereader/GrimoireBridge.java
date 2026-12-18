@@ -818,6 +818,7 @@ public class GrimoireBridge {
             "(?i)check failed|fatal|abort|out of memory|\\boom\\b|sig(?:abrt|segv|bus|ill|fpe|trap|sys)|fault addr|null pointer|cause:|terminating|exception");
     private static final Pattern LIBRARY = Pattern.compile("([A-Za-z0-9_.+-]+\\.(?:so|apk|oat|odex|vdex))\\b");
 
+    @androidx.annotation.RequiresApi(30)
     static String tombstoneReport(InputStream in, android.app.ApplicationExitInfo exit) throws IOException {
         java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
         byte[] buffer = new byte[16384];
