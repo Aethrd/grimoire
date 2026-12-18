@@ -287,7 +287,11 @@ await t('the native side fetches only web addresses, and only when asked', () =>
   // (And a picture fetched saying the page it is on, as a browser does -- a picture book's.)
   // (And a paused book's own pages left, to the letter, which only ever stops.)
   // (And a form posted as a site's page posts it -- Novelpia's list -- through the same web-only download.)
-  assert.deepEqual(entries.sort(), ['fetch', 'fetchForm', 'fetchFrom', 'forgetSite', 'pickFromSite', 'release', 'render', 'showSite', 'stopAddress', 'stopAll', 'stopPage']);
+  // (And mobile data when the Wi-Fi has lost the internet: asked for, looked at, let go -- no address in any of them.)
+  assert.deepEqual(entries.sort(), ['fetch', 'fetchForm', 'fetchFrom', 'forgetSite', 'networkState', 'pickFromSite', 'release', 'releaseNetwork', 'render', 'showSite', 'stopAddress', 'stopAll', 'stopPage', 'useMobileData', 'wifiBack']);
+  // Which network is the phone's to say: the app only asks Android, and fetches nothing of its own for it.
+  const fallback = read('app/src/main/java/com/grimoire/ereader/NetworkFallback.java');
+  assert.doesNotMatch(fallback, /openConnection|new URL\(|HttpURLConnection|Socket\(/);
   assert.equal(java.match(/if \(!scheme\.equals\("http"\) && !scheme\.equals\("https"\)\)/g).length, 3);
   // Cookies are the browser's own, kept as it keeps them: nothing of the app's own store.
   assert.ok(!/SharedPreferences|getSharedPreferences/.test(java));
@@ -3302,7 +3306,7 @@ await t('a queue of websites: books of their own, several at once but never two 
     const timeFor = new Function('webQueue', 'queueState', 'siteCosts', 'held', 'gaps', `
       const STAY_GUESS_MS = 3000, PAGE_GUESS_MS = 9000;
       const sitesHeld = () => held; const siteOfJob = (job) => job.site; const delaysFor = (site) => ({ gap: gaps[site] ?? 10000 });
-      const queueJobs = new Map(); const timeLeft = () => null; const chapterCost = () => null;
+      const queueJobs = new Map(); const timeLeft = () => null; const chapterCost = () => null; const perSiteFor = () => queueState.perSite;
       ${fn('queueTimeLeft')}; ${fn('costOfSite')}; return queueTimeLeft;`);
     const held = new Set();
     const gaps = {};
@@ -3332,7 +3336,7 @@ await t('a queue of websites: books of their own, several at once but never two 
   // Started only by "at once", never two from one site, nor one whose site holds for the reader.
   const pump = fn('pumpQueue');
   assert.match(pump, /if \(queueJobs\.size >= queueState\.atOnce\) break;/);
-  assert.match(pump, /if \(\(busy\.get\(site\) \|\| 0\) >= queueState\.perSite \|\| held\.has\(site\)\) continue;/);
+  assert.match(pump, /if \(\(busy\.get\(site\) \|\| 0\) >= perSiteFor\(site\) \|\| held\.has\(site\)\) continue;/);
   assert.match(fn('siteCounts'), /if \(buildRun\) \{/);
   // Built on their own, outside Build; carried on from the book so far, the shorter one binned.
   const run = app.slice(app.indexOf('async function runJob('), app.indexOf('\nfunction settleJob('));
@@ -4311,6 +4315,123 @@ await t('a chapter is scrolled to its end while it is confirmed; one that came o
   assert.match(refetch, /if \(!short \|\| !\(\(chapter\.words \|\| 0\) > short\.words\)\) continue;/);
   assert.match(refetch, /const kept = await store\.get\('chapters', \[book\.id, short\.index\]\);/);
   assert.match(app, /if \(job\.kind === 'refetch'\) \{\s+outcome = await runRefetch\(job, under\);/);
+});
+
+/* ── mobile data when Wi-Fi drops (NetworkFallback.java) ─────────────── */
+
+/* A copy of the downloader of its own: a download an earlier test left waiting
+ * would otherwise still be counted as using the network, and nothing let go. */
+const webNet = await import(new URL('../app/src/main/assets/www/js/web.js?network', import.meta.url).href);
+
+/* A pretend bridge: what Android would answer about the Wi-Fi and mobile data. */
+const fakeNetwork = (answer, { back = false } = {}) => {
+  const calls = { ask: 0, released: 0, backAsked: 0 };
+  const was = window.GrimoireWeb;
+  window.GrimoireWeb = {
+    ...(was || {}),
+    useMobileData(id) { calls.ask += 1; setTimeout(() => webNet.settleWeb(id, true, JSON.stringify(answer)), 0); },
+    wifiBack() { calls.backAsked += 1; return typeof back === 'function' ? back() : back; },
+    releaseNetwork() { calls.released += 1; },
+  };
+  return { calls, restore: () => { window.GrimoireWeb = was; webNet.setMobileFallback(false); } };
+};
+const dropsThen = (count, message = 'the page could not be opened: net::ERR_INTERNET_DISCONNECTED') => {
+  let left = count;
+  return async (url, options) => {
+    if (url.endsWith('chapter-2') && left > 0) { left -= 1; throw new Error(message); }
+    return fakeFetch(url, options);
+  };
+};
+const threeLinks = () => [1, 2, 3].map((n) => ({ url: `${SITE}chapter-${n}`, text: `No. ${n}` }));
+const quickNet = { retry: 0, refresh: [0], backoff: [0, 0], cool: 0 };
+
+await t('Wi-Fi without internet: onto mobile data, the failed try not counted, and let go at the end', async () => {
+  const net = fakeNetwork({ ok: true, on: 'mobile' });
+  try {
+    webNet.setMobileFallback((host) => host === 'novels.example');
+    const said = [];
+    const parsed = await webNet.readPages(threeLinks(), {
+      fetchPage: dropsThen(1), gap: 0, pictures: false, patience: quickNet,
+      onProgress: (f, d, total, note, now) => { if (now) said.push(now); },
+    });
+    assert.equal(parsed.chapters.length, 3);
+    assert.equal(net.calls.ask, 1);
+    assert.ok(said.some((now) => now.kind === 'network' && now.on === 'mobile'));
+    // Not shown as a failed try: it failed on the network now left.
+    assert.ok(!said.some((now) => now.kind === 'failed'));
+    assert.equal(net.calls.released, 1);
+    assert.equal(webNet.onMobileData(), false);
+  } finally { net.restore(); }
+});
+
+await t('mobile data off, or the Wi-Fi fine: the download goes on exactly as before, and is not asked again at once', async () => {
+  for (const why of ['no_mobile', 'wifi_ok']) {
+    const net = fakeNetwork({ ok: false, why });
+    try {
+      webNet.setMobileFallback(true);
+      const said = [];
+      const parsed = await webNet.readPages(threeLinks(), {
+        fetchPage: dropsThen(2), gap: 0, pictures: false, patience: quickNet,
+        onProgress: (f, d, total, note, now) => { if (now) said.push(now); },
+      });
+      assert.equal(parsed.chapters.length, 3);
+      assert.equal(net.calls.ask, 1, `${why}: asked once, not on every failed try`);
+      assert.ok(said.some((now) => now.kind === 'failed'), `${why}: the usual tries`);
+      assert.equal(net.calls.released, 0);
+    } finally { net.restore(); }
+  }
+});
+
+await t('only for no answer at all, only where the site allows it, and never when it is off', async () => {
+  // Connection trouble, a server error with it (Android then says whether it is the Wi-Fi);
+  // never the site saying slow down, or sending a short or unloaded chapter.
+  assert.equal(webNet.localTrouble(new Error('the site answered 503')), true);
+  assert.equal(webNet.localTrouble(new Error('the site turned the request away (429, too many requests)')), false);
+  assert.equal(webNet.localTrouble(Object.assign(new Error('only 300 characters against about 5,000 — so it is read again'), { notLoaded: true, short: 300 })), false);
+  assert.equal(webNet.localTrouble(new Error('the page could not be opened: net::ERR_NAME_NOT_RESOLVED')), true);
+  assert.equal(webNet.localTrouble(new Error('that address could not be found -- is the phone online?')), true);
+  assert.equal(webNet.localTrouble(new Error('the site took too long to answer')), true);
+  for (const rule of [false, (host) => host === 'elsewhere.example']) {
+    const net = fakeNetwork({ ok: true, on: 'mobile' });
+    try {
+      webNet.setMobileFallback(rule);
+      const parsed = await webNet.readPages(threeLinks(), { fetchPage: dropsThen(1), gap: 0, pictures: false, patience: quickNet });
+      assert.equal(parsed.chapters.length, 3);
+      assert.equal(net.calls.ask, 0);
+    } finally { net.restore(); }
+  }
+  // "Too many requests" with it on: not asked -- the site has said to slow down, not the Wi-Fi gone.
+  const net = fakeNetwork({ ok: true, on: 'mobile' });
+  try {
+    webNet.setMobileFallback(true);
+    await webNet.readPages(threeLinks(), { fetchPage: dropsThen(1, 'the site turned the request away (429, too many requests)'), gap: 0, pictures: false, patience: quickNet });
+    assert.equal(net.calls.ask, 0);
+  } finally { net.restore(); }
+});
+
+await t('Wi-Fi back: asked between pages, and said', async () => {
+  // The bridge says the Wi-Fi has had the internet a minute as soon as it is asked (the minute is NetworkFallback's).
+  const net = fakeNetwork({ ok: true, on: 'mobile' }, { back: true });
+  try {
+    webNet.setMobileFallback(true);
+    const said = [];
+    // The Wi-Fi drops for chapter 2's first try only.
+    const site = async (url, options) => {
+      if (url.endsWith('chapter-2') && net.calls.ask === 0) throw new Error('the site took too long to answer');
+      return fakeFetch(url, options);
+    };
+    const parsed = await webNet.readPages(threeLinks(), {
+      fetchPage: site, gap: 0, pictures: false, patience: quickNet,
+      onProgress: (f, d, total, note, now) => { if (now) said.push(now); },
+    });
+    assert.equal(parsed.chapters.length, 3);
+    const order = said.filter((now) => now.kind === 'network').map((now) => now.on);
+    assert.deepEqual(order, ['checking', 'mobile', 'wifi']);
+    assert.ok(net.calls.backAsked >= 1);
+    // Already back on Wi-Fi: nothing left to let go.
+    assert.equal(net.calls.released, 0);
+    assert.equal(webNet.onMobileData(), false);
+  } finally { net.restore(); }
 });
 
 console.log(`\n${pass} assertions passed`);

@@ -171,6 +171,7 @@ async function enter(name) {
     case 'sort': return screens.openSort();
     case 'workshop': return renderWorkshop();
     case 'web': return renderWeb();
+    case 'sites': return renderSites();
     case 'divide': return renderDivide();
     case 'remove': return renderRemove();
     case 'bin': return purgeSuperseded().catch(() => 0).then(renderBin);
@@ -3893,6 +3894,10 @@ export const progress = (() => {
         } else if (now.kind === 'retry') {
           tag.textContent = `Try ${now.attempt} of ${now.of}`;
           what.textContent = `${name}${took()}${now.reason ? ` · last time: ${now.reason}` : ''}`;
+        } else if (now.kind === 'network') {
+          // Wi-Fi checked, mobile data taken, Wi-Fi back (web.js, tryMobileData).
+          tag.textContent = now.on === 'mobile' ? 'Mobile data' : now.on === 'wifi' ? 'Wi-Fi' : 'Network';
+          what.textContent = now.text || '';
         } else if (now.kind === 'failed') {
           tag.textContent = 'Failed';
           what.textContent = `${name} · ${now.reason || 'it did not come'} — trying again`;
@@ -8140,6 +8145,34 @@ const queueState = { running: false, atOnce: 2, perSite: 1, timer: null, locked:
 /** The most books downloaded side by side, and of those, from one site. */
 const QUEUE_AT_ONCE_MAX = 10;
 const QUEUE_PER_SITE_MAX = 5;
+
+/* Each site's other settings, by the reader's say in Sites (renderSites): how many of
+ * its books the queue downloads side by side (perSite; unset, the queue's "Per site"),
+ * and whether a download from it may carry on over mobile data when the Wi-Fi loses the
+ * internet (mobileData; unset, as set for new sites, under '*'). Saved as a setting, so
+ * a backup carries it. */
+let siteOptions = {};                       // site -> { perSite, mobileData, at }; '*' -> { mobileData }
+const optionsOf = (site) => (site && siteOptions[site]) || {};
+/** How many of a site's books may download at once: its own, or the queue's. */
+function perSiteFor(site) {
+  const own = optionsOf(site).perSite;
+  return Number.isInteger(own) && own >= 1 && own <= QUEUE_PER_SITE_MAX ? own : queueState.perSite;
+}
+/** Whether a site's downloads may move to mobile data when the Wi-Fi has no internet. */
+function mobileDataFor(site) {
+  const own = optionsOf(site).mobileData;
+  return typeof own === 'boolean' ? own : optionsOf('*').mobileData === true;
+}
+web.setMobileFallback((host) => mobileDataFor(siteKey(host)));
+function setSiteOption(site, key, value) {
+  const next = { ...optionsOf(site) };
+  if (value === undefined) delete next[key];
+  else next[key] = value;
+  if (site !== '*') next.at = Date.now();
+  if (Object.keys(next).every((each) => each === 'at')) delete siteOptions[site];
+  else siteOptions[site] = next;
+  store.saveSettings({ siteOptions }).catch(() => {});
+}
 const QUEUE_RETRY_MS = 15 * 60000;
 const QUEUE_MAX_STOPS = 5;
 const queueJobs = new Map();   // id -> { pausing, finish, run } for the jobs under way
@@ -8630,7 +8663,7 @@ export function resumeJob(job) {
     return;
   }
   const site = siteOfJob(job);
-  const siteFull = (siteCounts().get(site) || 0) >= queueState.perSite;
+  const siteFull = (siteCounts().get(site) || 0) >= perSiteFor(site);
   const full = queueJobs.size >= queueState.atOnce;
   if (siteFull || full) {
     const since = job.pausedAt || 0;
@@ -8691,7 +8724,7 @@ function stepBackOver() {
   for (const { job, under } of going) {
     const site = siteOfJob(job);
     const ofSite = perSite.get(site) || 0;
-    if (kept < queueState.atOnce && ofSite < queueState.perSite) {
+    if (kept < queueState.atOnce && ofSite < perSiteFor(site)) {
       kept += 1;
       perSite.set(site, ofSite + 1);
       continue;
@@ -8737,7 +8770,7 @@ function pumpQueue() {
     const due = job.status === 'queued' || (job.status === 'retry' && (job.retryAt || 0) <= now);
     if (!due) continue;
     const site = siteOfJob(job);
-    if ((busy.get(site) || 0) >= queueState.perSite || held.has(site)) continue;
+    if ((busy.get(site) || 0) >= perSiteFor(site) || held.has(site)) continue;
     busy.set(site, (busy.get(site) || 0) + 1);
     runJob(job);
   }
@@ -9284,7 +9317,7 @@ function queueTimeLeft() {
     for (let i = 0; i < waiting.length && active.length < lanes;) {
       const book = waiting[i];
       const ofSite = active.filter((each) => each.site === book.site).length;
-      if (book.from <= t && ofSite < queueState.perSite) {
+      if (book.from <= t && ofSite < perSiteFor(book.site)) {
         active.push({ site: book.site, end: t + book.ms });
         last = Math.max(last, t + book.ms);
         waiting.splice(i, 1);
@@ -9392,7 +9425,8 @@ function paintQueueHead() {
   queueState.shown = target ? steady(queueState.shown == null ? null : Math.max(0, queueState.shown - (now - queueState.shownAt)), target) : null;
   queueState.shownAt = now;
   const ms = queueState.shown;
-  const perSite = queueState.perSite === 1 ? 'never two from one site' : `up to ${queueState.perSite} from one site`;
+  const perSite = (queueState.perSite === 1 ? 'never two from one site' : `up to ${queueState.perSite} from one site`)
+    + (Object.values(siteOptions).some((options) => Number.isInteger(options?.perSite)) ? ' unless a site says otherwise in Sites' : '');
   el('build-queue-note').textContent = `${ms ? `About ${span(ms)} to go, done by ~${clockAt(now + ms)}. ` : ''}`
     + `Each a book of its own; up to ${queueState.atOnce} at once, ${perSite}. `
     + `Each site at its own remembered delay, pictures ${webState.pictures ? 'on' : 'off'}.`;
@@ -9462,6 +9496,14 @@ function paintQueue() {
       if (n > 1) toast(`Up to ${n} books from one site at once — each at the site's delay, so it is asked ${n} times as often. `
         + 'A site read in the browser (OCR, or "Read in the browser") still opens one page at a time, so its books take turns: no faster.', 8000);
     });
+    // Each site's own: its delay, its books at once, mobile data (Sites).
+    const sites = document.createElement('button');
+    sites.className = 'btn ghost queue-sites';
+    sites.id = 'build-queue-sites';
+    sites.textContent = 'Sites…';
+    sites.title = "Each site's delays, books at once, and mobile data";
+    sites.onclick = () => show('sites');
+    once.appendChild(sites);
     if (count('done') && !locked) {
       const clear = document.createElement('button');
       clear.className = 'chip';
@@ -12886,6 +12928,7 @@ let delaysShownFor = '';                   // the site the fields now hold, '' f
 
 const SITE_DELAYS_KEPT = 300;
 
+
 /** A chapter's link as kept (in the queue, a leftover): with its other sites' copies, if it has any. */
 const keptLink = ({ url, text, alts, placeholder }) => ({ url, text, ...(alts?.length ? { alts } : {}), ...(placeholder != null ? { placeholder } : {}) });
 /* A fresh book's chapters, with a placeholder in the place of each missing one (web.js,
@@ -13012,6 +13055,274 @@ function keepDelays({ site = delaysShownFor } = {}) {
   paintSiteDelays();
 }
 
+/* ── Sites: every site downloaded from, and what is set for it ───────────
+ *
+ * One place for what is otherwise set a site at a time on the Website screen,
+ * with its address in the box: each site's delays, how its pages are read, how
+ * many of its books the queue takes at once, and whether its downloads may move
+ * to mobile data when the Wi-Fi loses the internet. Listed: every site with
+ * anything kept for it, every site of a book in the queue, and every site of a
+ * web book on the shelf -- most recently used first. All of it is settings
+ * (siteDelays, siteOptions, browserSites, pictureBookSites, ocrSites,
+ * scrambledSites), so a backup carries it and a restore puts it back.
+ *
+ * A first card, "New sites", holds the usual delays, the queue's books at once
+ * from one site, and mobile data for a site that has not been set. */
+const SITE_FIELDS = [
+  ['gap', 'Delay between chapters', 50],
+  ['jitter', 'Give or take', 50],
+  ['listGap', 'Between list pages', 250],
+  ['listJitter', 'Give or take (list)', 250],
+  ['readWait', 'Wait before reading', 100],
+];
+const clampMs = (value, fallback) => {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) ? Math.max(0, Math.min(60000, n)) : fallback;
+};
+const option = (text, value) => { const each = document.createElement('option'); each.textContent = text; each.value = value; return each; };
+const msShort = (ms) => (ms >= 1000 ? `${Math.round(ms / 100) / 10} s` : `${ms} ms`);
+
+/** Every site known, with when it was last used, its books on the shelf, and an address of it. */
+async function knownSites() {
+  const sites = new Map();
+  const note = (site, { at = 0, book = false, address = '' } = {}) => {
+    if (!site || site === '*') return;
+    const known = sites.get(site) || { site, at: 0, books: 0, address: '' };
+    known.at = Math.max(known.at, at || 0);
+    if (book) known.books += 1;
+    if (address && !known.address) known.address = address;
+    sites.set(site, known);
+  };
+  for (const [site, kept] of Object.entries(siteDelays)) note(site, { at: kept?.at });
+  for (const [site, kept] of Object.entries(siteOptions)) note(site, { at: kept?.at });
+  for (const [site, kept] of Object.entries(siteCosts)) note(site, { at: kept?.at });
+  for (const map of [browserSites, pictureBookSites, ocrSites, scrambledSites]) for (const site of Object.keys(map)) note(site);
+  for (const job of webQueue) note(siteOfJob(job), { address: job.sources?.[0] || job.links?.[0]?.url || '' });
+  const books = await store.all('books').catch(() => []);
+  for (const book of books) {
+    if (book.binnedAt || book.transient || !book.webSources?.length) continue;
+    note(siteOfAddress(book.webSources[0]), { book: true, at: book.addedAt || 0, address: book.webSources[0] });
+  }
+  return [...sites.values()].sort((a, b) => (b.at - a.at) || a.site.localeCompare(b.site));
+}
+
+/** What is kept for a site, gone: it starts again from the usual. Its books stay. */
+function resetSite(site) {
+  delete siteDelays[site];
+  delete siteOptions[site];
+  delete browserSites[site];
+  delete pictureBookSites[site];
+  delete ocrSites[site];
+  delete scrambledSites[site];
+  store.saveSettings({ siteDelays, siteOptions, browserSites, pictureBookSites, ocrSites, scrambledSites }).catch(() => {});
+}
+
+/** A site's delays changed in Sites: kept, and into the Website screen's fields if it is the site there. */
+function setSiteDelay(site, key, value) {
+  if (!site) {
+    delayDefaults = { ...delayDefaults, [key]: value };
+    store.saveSettings({ webDelay: delayDefaults.gap, webJitter: delayDefaults.jitter, webListDelay: delayDefaults.listGap,
+      webListJitter: delayDefaults.listJitter, webReadWait: delayDefaults.readWait }).catch(() => {});
+  } else {
+    siteDelays[site] = { ...delaysFor(site), [key]: value, at: siteDelays[site]?.at || Date.now() };
+    store.saveSettings({ siteDelays }).catch(() => {});
+  }
+  if (delaysShownFor === site) { setDelayFields(delaysFor(site)); paintSiteDelays(); }
+}
+
+function siteCard(known, { usual = false } = {}) {
+  const site = usual ? '' : known.site;
+  const card = document.createElement('details');
+  card.className = `site-card${usual ? ' usual' : ''}`;
+  card.dataset.site = usual ? '*' : site;
+  const summary = document.createElement('summary');
+  const delays = delaysFor(site);
+  const facts = [];
+  if (!usual) {
+    if (known.books) facts.push(`${known.books} book${known.books === 1 ? '' : 's'} on the shelf`);
+    if (known.at) facts.push(`last used ${new Date(known.at).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}`);
+  }
+  facts.push(`${msShort(delays.gap)}${delays.jitter ? ` ± ${msShort(delays.jitter)}` : ''} a chapter`);
+  const at = usual ? queueState.perSite : perSiteFor(site);
+  facts.push(at === 1 ? 'one book at a time' : `${at} books at once`);
+  if (usual ? optionsOf('*').mobileData === true : mobileDataFor(site)) facts.push('mobile data if Wi-Fi drops');
+  if (!usual && !siteDelays[site]) facts.push('the usual delays');
+  summary.innerHTML = `<b>${escapeText(usual ? 'New sites' : site)}</b><small>${escapeText(usual ? 'What a site not set here starts with' : '')}${usual ? '<br>' : ''}${escapeText(facts.join(' · '))}</small>`;
+  card.appendChild(summary);
+  const body = document.createElement('div');
+  body.className = 'site-body';
+  card.appendChild(body);
+
+  // Its delays: as on the Website screen, kept the moment they change.
+  for (const [key, label, step] of SITE_FIELDS) {
+    const row = document.createElement('label');
+    row.className = 'web-rate';
+    row.innerHTML = `<span>${escapeText(label)}</span><input type="number" inputmode="numeric" min="0" max="60000" step="${step}"><span>ms</span>`;
+    const input = row.querySelector('input');
+    input.dataset.field = key;
+    input.value = String(delays[key] || 0);
+    input.setAttribute('aria-label', `${label} for ${usual ? 'new sites' : site}`);
+    input.addEventListener('change', () => {
+      const value = clampMs(input.value, delays[key] || 0);
+      input.value = String(value);
+      setSiteDelay(site, key, value);
+    });
+    body.appendChild(row);
+  }
+
+  // Books at once: the queue's "Per site", or the site's own.
+  const atOnce = document.createElement('label');
+  atOnce.className = 'web-rate';
+  atOnce.innerHTML = '<span>Books at once from this site</span><select></select>';
+  const pick = atOnce.querySelector('select');
+  pick.dataset.field = 'perSite';
+  pick.setAttribute('aria-label', `Books at once from ${usual ? 'one site' : site}`);
+  if (!usual) pick.appendChild(option(`As the queue (${queueState.perSite})`, ''));
+  for (let n = 1; n <= QUEUE_PER_SITE_MAX; n += 1) pick.appendChild(option(String(n), String(n)));
+  pick.value = usual ? String(queueState.perSite) : String(optionsOf(site).perSite || '');
+  pick.addEventListener('change', () => {
+    const n = Number(pick.value) || null;
+    if (usual) {
+      if (!n) return;
+      queueState.perSite = n;
+      saveQueue();
+    } else {
+      setSiteOption(site, 'perSite', n || undefined);
+    }
+    stepBackOver();
+    pumpQueue();
+    paintQueue();
+    const now = usual ? queueState.perSite : perSiteFor(site);
+    if (now > 1) {
+      toast(`Up to ${now} books from ${usual ? 'one site' : site} at once — each at the site's delay, so it is asked ${now} times as often. `
+        + 'A site read in the browser (OCR, or "Read in the browser") still opens one page at a time, so its books take turns: no faster.', 8000);
+    }
+    renderSites({ open: card.dataset.site });
+  });
+  body.appendChild(atOnce);
+
+  const check = (field, label, hint, on, set) => {
+    const row = document.createElement('label');
+    row.className = 'web-check';
+    row.innerHTML = `<input type="checkbox"><span>${escapeText(label)}<small class="muted">${escapeText(hint)}</small></span>`;
+    const box = row.querySelector('input');
+    box.dataset.field = field;
+    box.checked = on;
+    box.addEventListener('change', () => { set(box.checked); renderSites({ open: card.dataset.site }); });
+    body.appendChild(row);
+  };
+  check('mobileData', 'Use mobile data if Wi-Fi drops',
+    'Only when Android finds the Wi-Fi has no internet, and only if mobile data is on: the download carries on over it at the same delay, and goes back to Wi-Fi once it has had the internet a minute. Uses your data allowance.',
+    usual ? optionsOf('*').mobileData === true : mobileDataFor(site),
+    (on) => setSiteOption(usual ? '*' : site, 'mobileData', usual ? (on || undefined) : on));
+  if (!usual) {
+    check('inBrowser', "Read this site's chapters in the browser",
+      'For a site whose text comes out of order or jumbled. Slower.', !!browserSites[site], (on) => {
+        if (on) browserSites[site] = true; else delete browserSites[site];
+        store.saveSettings({ browserSites }).catch(() => {});
+        if (delaysShownFor === site) paintSiteDelays();
+      });
+    check('pictureBook', 'Picture book: manga, webtoons',
+      'Each episode taken as its pictures alone, in order. Slower.', !!pictureBookSites[site], (on) => {
+        if (on) pictureBookSites[site] = true; else delete pictureBookSites[site];
+        store.saveSettings({ pictureBookSites }).catch(() => {});
+        if (delaysShownFor === site) paintSiteDelays();
+      });
+    const ocr = document.createElement('label');
+    ocr.className = 'web-rate';
+    ocr.innerHTML = '<span>OCR</span><select></select>';
+    const mode = ocr.querySelector('select');
+    mode.dataset.field = 'ocr';
+    mode.setAttribute('aria-label', `OCR for ${site}`);
+    for (const [value, name] of [['', 'Off'], ['auto', 'Auto (garbled text only)'], ['always', 'Always']]) mode.appendChild(option(name, value));
+    mode.value = ocrSites[site] || '';
+    mode.addEventListener('change', () => {
+      if (mode.value) { ocrSites[site] = mode.value; delete scrambledSites[site]; } else delete ocrSites[site];
+      store.saveSettings({ ocrSites, scrambledSites }).catch(() => {});
+      if (delaysShownFor === site) paintSiteDelays();
+      renderSites({ open: card.dataset.site });
+    });
+    body.appendChild(ocr);
+    if (scrambledSites[site] || !ocrSites[site]) {
+      check('keepScrambled', 'Keep scrambled text as it comes',
+        'For a site that scrambles its text into a font of its own: kept with gaps rather than stopping. Off once OCR is on.', !!scrambledSites[site], (on) => {
+          if (on) scrambledSites[site] = true; else delete scrambledSites[site];
+          store.saveSettings({ scrambledSites }).catch(() => {});
+        });
+    }
+    const actions = document.createElement('div');
+    actions.className = 'site-actions';
+    if (known.address) {
+      const forget = document.createElement('button');
+      forget.className = 'btn ghost';
+      forget.textContent = 'Forget its cookies';
+      forget.onclick = () => {
+        if (webQueue.some((job) => job.status === 'running' && siteOfJob(job) === site)) {
+          toast(`A book from ${site} is downloading. Pause it first, then forget the site.`, 5000);
+          return;
+        }
+        if (!web.forgetSite(known.address)) return;
+        toast(`Forgot what the app's browser kept of ${site}: its cookies and its pages' storage. Your library is not touched.`, 6000);
+      };
+      actions.appendChild(forget);
+    }
+    const reset = document.createElement('button');
+    reset.className = 'btn ghost';
+    reset.textContent = 'Back to the usual';
+    reset.dataset.action = 'reset';
+    reset.onclick = () => {
+      resetSite(site);
+      if (delaysShownFor === site) { setDelayFields(delaysFor(site)); paintSiteDelays(); }
+      stepBackOver();
+      pumpQueue();
+      toast(`${site}: back to the usual settings. Its books are not touched.`, 4000);
+      renderSites({ open: card.dataset.site });
+    };
+    actions.appendChild(reset);
+    body.appendChild(actions);
+  }
+  return card;
+}
+
+/** The Sites screen, drawn afresh; the card that was open stays open. */
+async function renderSites({ open = null } = {}) {
+  const box = el('sites-body');
+  if (!box) return;
+  const wasOpen = open ?? box.querySelector('details[open]')?.dataset.site ?? null;
+  const filterWas = box.querySelector('.sites-filter')?.value || '';
+  const sites = await knownSites();
+  box.replaceChildren();
+  el('sites-eyebrow').textContent = sites.length
+    ? `${sites.length} site${sites.length === 1 ? '' : 's'} · each one's delays and settings`
+    : 'No site downloaded from yet';
+  if (sites.length > 6) {
+    const filter = document.createElement('input');
+    filter.type = 'search';
+    filter.className = 'query sites-filter';
+    filter.placeholder = 'Find a site…';
+    filter.value = filterWas;
+    filter.addEventListener('input', () => {
+      const want = filter.value.trim().toLowerCase();
+      for (const card of box.querySelectorAll('.site-card:not(.usual)')) card.hidden = !!want && !card.dataset.site.includes(want);
+    });
+    box.appendChild(filter);
+  }
+  box.appendChild(siteCard({ site: '*' }, { usual: true }));
+  for (const known of sites) box.appendChild(siteCard(known));
+  if (!sites.length) {
+    const none = document.createElement('p');
+    none.className = 'muted web-note';
+    none.textContent = 'A site appears here once a book has been downloaded from it, or its delays have been set on the Website screen.';
+    box.appendChild(none);
+  }
+  if (wasOpen) {
+    const card = [...box.querySelectorAll('details')].find((each) => each.dataset.site === wasOpen);
+    if (card) card.open = true;
+  }
+  const filter = box.querySelector('.sites-filter');
+  if (filter?.value) filter.dispatchEvent(new window.Event('input'));
+}
+
 /** The address box given a value by the app (not typed): its site's delays come with it. */
 function setWebAddress(text) {
   el('web-address').value = text;
@@ -13082,6 +13393,7 @@ function wireWeb() {
   el('web-reset').onclick = resetWebLink;
   el('web-more').onclick = searchMore;
   el('web-open').onclick = openSiteToPass;
+  el('web-sites').onclick = () => show('sites');
   el('web-forget').onclick = () => {
     const address = web.addressesIn(el('web-address').value)[0];
     if (!address) return;
@@ -13149,6 +13461,7 @@ function wireWeb() {
     if (Number.isFinite(settings.webJitter)) el('web-jitter').value = String(settings.webJitter);
     if (Number.isFinite(settings.webReadWait)) el('web-read-wait').value = String(settings.webReadWait);
     if (settings.siteDelays && typeof settings.siteDelays === 'object') siteDelays = { ...settings.siteDelays, ...siteDelays };
+    if (settings.siteOptions && typeof settings.siteOptions === 'object') siteOptions = { ...settings.siteOptions, ...siteOptions };
     if (settings.browserSites && typeof settings.browserSites === 'object') browserSites = { ...settings.browserSites, ...browserSites };
     if (settings.pictureBookSites && typeof settings.pictureBookSites === 'object') pictureBookSites = { ...settings.pictureBookSites, ...pictureBookSites };
     if (settings.scrambledSites && typeof settings.scrambledSites === 'object') scrambledSites = { ...settings.scrambledSites, ...scrambledSites };

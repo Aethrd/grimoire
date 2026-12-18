@@ -28,6 +28,12 @@
          moved, and the downloader is the only thing that asks. The reader
          itself loads only from the app's own https origin. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Only for "Use mobile data if Wi-Fi drops" in Build, off unless ticked:
+         to see whether Wi-Fi still reaches the internet, and to ask Android for
+         mobile data instead while a download runs (NetworkFallback). Both are
+         granted at install, without a prompt; neither reads anything of yours. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <!-- Only for "Notify me when it's built or stops" in Build, asked for when
          that is turned on, never before. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

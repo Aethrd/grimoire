@@ -3128,3 +3128,20 @@ details.auto-backup[open] > summary { margin-bottom: 6px; }
 .translate-book-sheet { max-height: 85vh; overflow-y: auto; }
 .translate-flags { max-height: 30vh; overflow-y: auto; margin-top: 4px; }
 .translate-flag { font-size: 12px; line-height: 1.45; margin: 3px 0; }
+
+/* ── Sites: every site downloaded from, and its settings ─────────────── */
+.web-row #web-sites { flex-basis: 100%; max-width: max-content; margin-left: auto; font-size: 12px; min-height: 36px; }
+.sites-filter { width: 100%; margin: 0 0 10px; }
+.site-card { border: 1px solid var(--divider); border-radius: var(--radius-md); background: var(--surface); margin: 0 0 10px; padding: 0 12px; }
+.site-card > summary { list-style: none; cursor: pointer; padding: 12px 0; display: flex; flex-direction: column; gap: 2px; }
+.site-card > summary::-webkit-details-marker { display: none; }
+.site-card > summary b { font-size: 15px; }
+.site-card > summary small { font-size: 12px; color: var(--muted); }
+.site-card[open] > summary { border-bottom: 1px solid var(--divider); }
+.site-card .site-body { padding: 4px 0 12px; }
+.site-card .web-check { display: flex; }
+.site-card .web-check small { display: block; }
+.site-card select { padding: 8px 10px; border-radius: var(--radius-md); }
+.site-card .site-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 10px; }
+.site-card.usual { border-style: dashed; }
+.queue-sites { font-size: 12px; min-height: 36px; padding: 0 12px; }

@@ -391,7 +391,7 @@ await t('per site set to two: two books of one site side by side, and no more', 
   document.querySelector('[data-go="workshop"]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
   // Three books of one site, queued from the Website screen's way in.
   const app = (await import('node:fs')).readFileSync(new URL('../app/src/main/assets/www/js/app.js', import.meta.url), 'utf8');
-  assert.match(app, /if \(\(busy\.get\(site\) \|\| 0\) >= queueState\.perSite \|\| held\.has\(site\)\) continue;/);
+  assert.match(app, /if \(\(busy\.get\(site\) \|\| 0\) >= perSiteFor\(site\) \|\| held\.has\(site\)\) continue;/);
   // One of a site stopped by it: the others of that site stop with it, and wait (not paused by hand).
   assert.match(app, /if \(under\) \{ under\.siteStop = true; under\.pausing = true; \}/);
   assert.match(app, /settleJob\(job, outcome, under\.pausing && !under\.siteStop && !under\.yielding\);/);
@@ -409,7 +409,7 @@ await t('per site set to two: two books of one site side by side, and no more', 
   assert.match(app, /queueState\.perSite = n;\s+stepBackOver\(\);/);
   assert.match(app, /queueState\.atOnce = n; stepBackOver\(\);/);
   assert.match(app, /\.sort\(\(a, b\) => \(a\.under\.startedAt \|\| 0\) - \(b\.under\.startedAt \|\| 0\)\);/);
-  assert.match(app, /if \(kept < queueState\.atOnce && ofSite < queueState\.perSite\) \{[\s\S]{0,120}continue;\s+\}\s+under\.yielding = true;\s+under\.pausing = true;/);
+  assert.match(app, /if \(kept < queueState\.atOnce && ofSite < perSiteFor\(site\)\) \{[\s\S]{0,120}continue;\s+\}\s+under\.yielding = true;\s+under\.pausing = true;/);
   setSlider('Per site', 1);
   await new Promise((r) => setTimeout(r, 30));
   assert.equal((await store.settings()).queuePerSite, 1);

@@ -30,6 +30,102 @@ export function settleWeb(id, ok, payload) {
   else entry.reject(new Error(payload || 'That page could not be downloaded'));
 }
 
+/* ── mobile data when Wi-Fi drops ──────────────────────────────────────
+ *
+ * "Use mobile data if Wi-Fi drops", in Build, off unless ticked. A build left
+ * overnight stops when the Wi-Fi stays connected but the internet behind it
+ * goes: every page times out. With this on, the first page that cannot reach
+ * its site asks the app (WebBridge, NetworkFallback) to look: if Android finds
+ * the Wi-Fi has no internet and mobile data is there to have, the whole app
+ * moves to mobile data and the download carries on -- at the reader's delay,
+ * through the same pacer, one page at a time, as before. Nothing more is asked
+ * of the site; it is only asked over the other network.
+ *
+ * Never more than that: a site that is down or slow over working Wi-Fi is the
+ * site's trouble ("wifi_ok"), and mobile data turned off, no SIM or no signal
+ * ("no_mobile") leaves the download as it always was -- a pause and one more
+ * try, Overnight's 15 minutes. Either answer is not asked again for a while
+ * (NET_QUIET_MS), so a run of failing pages is not twenty seconds slower each.
+ * Back to Wi-Fi once it has had the internet a minute, between pages; back to
+ * the phone's own network when the download is over.
+ */
+let mobileFallback = () => false;
+/** Set from the Sites settings (app.js): a site's host -> whether it may carry on over mobile data. */
+export function setMobileFallback(rule) { mobileFallback = typeof rule === 'function' ? rule : () => !!rule; }
+export const mobileFallbackOn = (url) => { try { return !!mobileFallback(hostOf(url)); } catch { return false; } };
+const NET_QUIET_MS = 5 * 60000;
+const net = { on: false, asking: null, quietUntil: 0, users: 0 };
+const canSwitch = () => typeof window !== 'undefined' && typeof window.GrimoireWeb?.useMobileData === 'function';
+
+/** Whatever would have the download take its pause for connection trouble -- no answer at all,
+ *  or a server error on the way (a 5xx can be the Wi-Fi's own gateway). Never the site saying no,
+ *  or slow down, or sending less: those are the site's to decide (see connectionTrouble). Whether
+ *  it is the Wi-Fi is then Android's to say (NetworkFallback): over working Wi-Fi, nothing moves. */
+export const localTrouble = (error) => connectionTrouble(error);
+
+/**
+ * After a page could not reach its site: onto mobile data if that is on, the
+ * Wi-Fi has no internet and mobile data can be had. Resolves true once the app
+ * is on it (now or already); false otherwise. One ask at a time.
+ */
+export function tryMobileData(error, url, now = Date.now()) {
+  if (!mobileFallbackOn(url) || !canSwitch() || !localTrouble(error)) return Promise.resolve(false);
+  if (net.on) return Promise.resolve(true);
+  if (net.asking) return net.asking;
+  if (now < net.quietUntil) return Promise.resolve(false);
+  net.asking = new Promise((resolve) => {
+    const id = `n${Date.now().toString(36)}${++counter}`;
+    const done = (on, why = '') => {
+      net.asking = null;
+      if (on) net.on = true;
+      else if (why !== 'on_mobile' && why !== 'already') net.quietUntil = Date.now() + NET_QUIET_MS;
+      resolve(on);
+    };
+    // Android's look at the Wi-Fi and its offer of mobile data take up to ~20 s.
+    const timer = setTimeout(() => { pending.delete(id); done(false, 'timeout'); }, 40000);
+    pending.set(id, {
+      timer,
+      resolve: (payload) => {
+        clearTimeout(timer);
+        let answer = {};
+        try { answer = typeof payload === 'string' ? JSON.parse(payload) : (payload || {}); } catch { /* as not switched */ }
+        done(answer.ok === true, answer.why || '');
+      },
+      reject: () => { clearTimeout(timer); done(false, 'failed'); },
+    });
+    try {
+      window.GrimoireWeb.useMobileData(id);
+    } catch {
+      pending.delete(id);
+      clearTimeout(timer);
+      done(false, 'failed');
+    }
+  });
+  return net.asking;
+}
+
+/** On mobile data, and Wi-Fi has had the internet a minute: back to it, and true. Between pages only. */
+export function backToWifi() {
+  if (!net.on) return false;
+  let back = false;
+  try { back = !!window.GrimoireWeb.wifiBack(); } catch { /* stays as it is */ }
+  if (back) { net.on = false; net.quietUntil = 0; }
+  return back;
+}
+
+/** Whether this download moved the app to mobile data. */
+export const onMobileData = () => net.on;
+
+// A download begun with none other running starts with a clean slate: asked afresh at its first failure.
+function joinNetwork() { if (!net.users) net.quietUntil = 0; net.users += 1; }
+function leaveNetwork() {
+  net.users = Math.max(0, net.users - 1);
+  if (net.users || !net.on) return;
+  net.on = false;
+  net.quietUntil = 0;
+  try { window.GrimoireWeb.releaseNetwork?.(); } catch { /* the app lets it go when it closes */ }
+}
+
 /* ── time off screen ──────────────────────────────────────────────────
  *
  * A long download outlives the screen staying on. When the app goes to the
@@ -3604,6 +3700,11 @@ export async function readPages(links, {
     while (true) {
       if (at > stopAt) throw new Error('stopped');
       await whenOnScreen();
+      // Wi-Fi has the internet again: back to it, between pages.
+      if (backToWifi()) {
+        onProgress?.(Math.min(1, settled / links.length), Math.min(settled, links.length), links.length,
+          'Wi-Fi is back — carrying on over Wi-Fi', { kind: 'network', on: 'wifi', text: 'Wi-Fi is back — carrying on over Wi-Fi' });
+      }
       const before = interruptions;
       try {
         // Unpaced (no delay set), two at a time as ever; paced, the pacer
@@ -3637,6 +3738,21 @@ export async function readPages(links, {
         if (pausing()) throw PAUSED();
         // Failed while the app was away: asked again once it is back.
         if (interruptions !== before && uncounted < 20) { uncounted += 1; continue; }
+        /* Connection trouble, on Wi-Fi: onto mobile data if the reader allows it and the
+         * Wi-Fi is what has gone (see tryMobileData). The try that failed does not
+         * count -- it failed on the network now left -- and the next waits its turn
+         * at the reader's delay like any other. Mobile data off: as before. */
+        if (!onMobileData() && mobileFallbackOn(link.url) && localTrouble(error)) {
+          onProgress?.(Math.min(1, settled / links.length), Math.min(settled, links.length), links.length,
+            `no answer — checking the Wi-Fi before ${nameOf(link, at)}…`, { kind: 'network', on: 'checking', name: nameOf(link, at), text: 'no answer — checking whether the Wi-Fi still has internet' });
+          if (await tryMobileData(error, link.url)) {
+            onProgress?.(Math.min(1, settled / links.length), Math.min(settled, links.length), links.length,
+              'Wi-Fi has no internet — carrying on over mobile data', { kind: 'network', on: 'mobile', text: 'Wi-Fi has no internet — carrying on over mobile data' });
+            if (pausing()) throw PAUSED();
+            if (uncounted < 20) { uncounted += 1; continue; }
+          }
+          if (pausing()) throw PAUSED();
+        }
         if (!waits) {
           // A chapter that had not loaded: twice more, more patiently each
           // time -- not the minute and more a refusing site is given.
@@ -3734,7 +3850,13 @@ export async function readPages(links, {
       await handOn();
     }
   };
-  await Promise.all([worker(), worker()]);
+  // Mobile data taken for this download is let go when it is over, however it ends.
+  joinNetwork();
+  try {
+    await Promise.all([worker(), worker()]);
+  } finally {
+    leaveNetwork();
+  }
   await handOn();
   await unpark();
 

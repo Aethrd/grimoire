@@ -535,6 +535,8 @@
         <button class="btn ghost" id="web-open" hidden>Open the site</button>
         <!-- What the app's browser keeps of it, forgotten: its cookies and its pages' storage. -->
         <button class="btn ghost web-forget" id="web-forget" hidden>Forget this site</button>
+        <!-- Every site downloaded from, with its delays and settings, in one place (Sites). -->
+        <button class="btn ghost web-sites" id="web-sites">All sites…</button>
       </div>
       <!-- The contents list's own pace: paging through a list is quick work for a
            reader, unlike reading a chapter, so it has its own, shorter delay. -->
@@ -648,6 +650,17 @@
       <!-- Every website download goes through the queue: a book of its own, or carrying one on. -->
       <button class="btn primary" id="web-queue" title="Downloaded in the queue, after the websites queued before it">Queue</button>
     </footer>
+  </section>
+
+  <!-- Every site the app has downloaded from, and what is set for each: its delays,
+       how many of its books download at once, mobile data when the Wi-Fi drops, how
+       its pages are read. Saved as settings, so a backup carries them. -->
+  <section class="screen" data-screen="sites">
+    <header class="app-head">
+      <button class="icon-btn" data-back><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <div class="app-head-title"><h1>Sites</h1><p class="eyebrow" id="sites-eyebrow">Each site's delays and settings</p></div>
+    </header>
+    <div class="scroll pad" id="sites-body"></div>
   </section>
 
   <!-- Dividing a book: the chapters, and what each cut separates. -->

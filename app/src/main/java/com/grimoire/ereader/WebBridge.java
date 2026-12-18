@@ -184,10 +184,13 @@ public class WebBridge {
      *  that never ends (a live feed, an advert): it is taken as it stands. */
     private static final int RENDER_STUCK_SPELLS = 4;
     private final String userAgent;
+    /** Mobile data for a download whose Wi-Fi has lost the internet (see NetworkFallback). */
+    private final NetworkFallback network;
 
     WebBridge(Activity activity, WebView webView) {
         this.activity = activity;
         this.webView = webView;
+        this.network = new NetworkFallback(activity.getApplicationContext());
         String agent;
         try {
             // The phone's own browser engine, as itself: a site serves this
@@ -242,6 +245,37 @@ public class WebBridge {
                 settle(id, false, describe(e));
             }
         });
+    }
+
+    /**
+     * Mobile data, asked for after a page could not reach its site. Answers through
+     * settleWeb, always "ok", with {"ok":true,"on":"mobile"} when the app has moved
+     * to mobile data, or {"ok":false,"why":...}: "wifi_ok" (Wi-Fi has the internet:
+     * the trouble is the site's), "no_mobile" (mobile data off, no SIM, no signal),
+     * "on_mobile" / "not_wifi" (nothing for the app to change), "busy". Up to about
+     * 20 seconds: Android looks at Wi-Fi again, then is given time to offer mobile data.
+     */
+    @JavascriptInterface
+    public void useMobileData(final String id) {
+        io.execute(() -> network.useMobileData((json) -> settle(id, true, json)));
+    }
+
+    /** Back on Wi-Fi if the app is on mobile data and Wi-Fi has had the internet for a minute. */
+    @JavascriptInterface
+    public boolean wifiBack() {
+        return network.wifiBack();
+    }
+
+    /** Back to the phone's own network: the download that asked for mobile data is over. */
+    @JavascriptInterface
+    public void releaseNetwork() {
+        network.release();
+    }
+
+    /** "mobile" (moved there by the app), "mobile_default", "wifi", "other" or "none". */
+    @JavascriptInterface
+    public String networkState() {
+        return network.state();
     }
 
     /**
