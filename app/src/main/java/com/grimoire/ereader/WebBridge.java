@@ -835,13 +835,18 @@ public class WebBridge {
             final String title = view.getTitle();
             view.evaluateJavascript(PICKED, (picked) ->
                     view.evaluateJavascript(LISTED, (listed) ->
-                            view.evaluateJavascript(COVER, (cover) -> finishShown(picked, title, listed, cover))));
+                            view.evaluateJavascript(COVER, (cover) ->
+                                    view.evaluateJavascript(SHOWN_PAGE, (page) -> finishShown(picked, title, listed, cover, page)))));
             return;
         }
-        finishShown(null, null, null, null);
+        finishShown(null, null, null, null, null);
     }
 
-    private void finishShown(String picked, String title, String listed, String cover) {
+    /** The page picked on, as it stands: for the book's name, author and cover to be
+     *  read off it as Find reads them (web.js, pageTitle / pageAuthor / pageCover). */
+    private static final String SHOWN_PAGE = "(function(){try{var h=document.documentElement.outerHTML;return h.length>3000000?h.slice(0,3000000):h;}catch(e){return '';}})()";
+
+    private void finishShown(String picked, String title, String listed, String cover, String page) {
         String id = shownId;
         WebView view = shownView;
         String at = view != null && view.getUrl() != null ? view.getUrl() : null;
@@ -862,6 +867,13 @@ public class WebBridge {
                 if (listed != null) {
                     String names = listed.startsWith("\"") ? new org.json.JSONTokener(listed).nextValue().toString() : listed;
                     try { result.put("listed", new org.json.JSONArray(names)); } catch (JSONException ignored) { /* none */ }
+                }
+                // The page itself, for its book's name, author and cover (web.js reads them off it).
+                if (page != null) {
+                    try {
+                        Object h = new org.json.JSONTokener(page).nextValue();
+                        if (h instanceof String && !((String) h).isEmpty()) result.put("page", h);
+                    } catch (JSONException ignored) { /* none */ }
                 }
                 // The site's cover, as the page gives it: "The site's cover" has a picture to be.
                 if (cover != null) {

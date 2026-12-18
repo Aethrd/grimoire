@@ -676,8 +676,22 @@ export function pickSite(url) {
         // Every chapter the page listed, picked or not: what a pick left out is told by them.
         const listed = (Array.isArray(answer.listed) ? answer.listed : []).map((text) => withoutWhen(tidy(String(text || '')))).filter(Boolean);
         // The site's cover, as the page gives a link preview (WebBridge COVER): a web address or none.
-        const cover = /^https?:\/\//i.test(String(answer.cover || '')) ? String(answer.cover) : '';
-        resolve({ url: answer.url || url, title: tidy(String(answer.title || '')), links, listed, cover });
+        let cover = /^https?:\/\//i.test(String(answer.cover || '')) ? String(answer.cover) : '';
+        /* The book's name, author and cover read off the page picked on as Find reads
+         * them off a contents page -- not its browser title cut at the first dash,
+         * which named books after a site's section, or nothing. */
+        let book = '';
+        let author = '';
+        if (typeof answer.page === 'string' && answer.page) {
+          try {
+            const where = answer.url || url;
+            const doc = parseHtml(answer.page);
+            book = pageTitle(doc, where) || '';
+            author = pageAuthor(doc) || '';
+            cover ||= pageCover(doc, where);
+          } catch { /* the browser title, then */ }
+        }
+        resolve({ url: answer.url || url, title: tidy(String(answer.title || '')), book: tidy(book), author: tidy(author), links, listed, cover });
       },
     });
     try {
@@ -1384,7 +1398,8 @@ function pageCover(doc, base) {
  */
 const SITE_WORDS = /^(?:home|홈|index|main|menu|search|login|sign ?in|novels?|web ?novels?|light ?novels?|webtoons?|manga|manhwa|comics?|read(?:ing)?(?: online)?(?: free)?|online|free|chapters?|chapter list|table of contents|contents|series|library|archive|latest|updates?|completed|ongoing|소설|웹소설|웹 소설|연재|연재\s*칸|소설\s*연재(?:\s*칸)?|무료|무료\s*웹소설|웹툰|만화|보기|다시보기|최신화|최신|목록|회차|회차\s*목록|전체|완결|연재중|장르|판타지|로맨스|무협|小说|小說|免费|在线阅读|全文|最新章节|目录|目錄|小説|無料|一覧|漫画)$/i;
 const STATUS_MARK = /^(?:[\[(【〔「]\s*)?(?:hot|new|up|updated?|completed?|ongoing|완결|연재|연재중|완|무료|신작|독점|19|성인|N|AD)(?:\s*[\])】〕」])?(?=\s|$)\s*/i;
-const CHAPTER_TAIL = /\s*[-–—:|·,]?\s*(?:제?\s*\d+\s*(?:화|회|장|권)|(?:chapter|ch\.?|episode|ep\.?|vol(?:ume)?\.?)\s*\d+|第\s*[0-9０-９零〇一二两三四五六七八九十百千万]+\s*[章话話回节節卷])[\s\S]*$/i;
+// "2화", "제3권" -- not "2회차" ("a second run", as in 드래곤 키우는 2회차 헌터): a number's 화/회/장/권 ends a word.
+const CHAPTER_TAIL = /\s*[-–—:|·,]?\s*(?:제?\s*\d+\s*(?:화|회|장|권)(?![가-힣])|(?:chapter|ch\.?|episode|ep\.?|vol(?:ume)?\.?)\s*\d+|第\s*[0-9０-９零〇一二两三四五六七八九十百千万]+\s*[章话話回节節卷])[\s\S]*$/i;
 const TITLE_PARTS = /\s+[|\-–—·»]\s+|\s*::\s*|\s*[|｜]\s*/;
 
 const plainName = (text) => tidy(text).toLowerCase().replace(/[\s'’"“”.,!?~·:;()[\]{}<>「」『』【】-]+/g, '');

@@ -3628,14 +3628,25 @@ ${Array.from({ length: 10 }, (_, i) => `<li><a href="https://k.example/b/ep-${41
   assert.equal((await web.pickSite('https://k.example/b')).cover, 'https://k.example/c.jpg');
   window.GrimoireWeb = { pickFromSite: (id) => setTimeout(() => web.settleWeb(id, true, JSON.stringify({ url: 'https://k.example/b', title: 'B', links: picked, cover: 'javascript:alert(1)' })), 0) };
   assert.equal((await web.pickSite('https://k.example/b')).cover, '');
-  assert.match(java, /view\.evaluateJavascript\(COVER, \(cover\) -> finishShown\(picked, title, listed, cover\)\)/);
+  assert.match(java, /view\.evaluateJavascript\(COVER, \(cover\) ->\s+view\.evaluateJavascript\(SHOWN_PAGE, \(page\) -> finishShown\(picked, title, listed, cover, page\)\)\)/);
+  // The book's name, author and cover read off the page picked on, as Find reads them: not its browser title.
+  const shownPage = `<html><head><title>소설 연재 | BOOKKOR</title><meta property="og:title" content="드래곤 키우는 2회차 헌터 - BOOKKOR">
+    <meta property="og:image" content="/data/cover/77.jpg"></head><body><a class="logo" href="/">BOOKKOR</a>
+    <h1>드래곤 키우는 2회차 헌터</h1><div class="author">작가 : 김작가</div></body></html>`;
+  window.GrimoireWeb = { pickFromSite: (id) => setTimeout(() => web.settleWeb(id, true, JSON.stringify({ url: 'https://024.bookkor.com/b', title: '소설 연재 | BOOKKOR', links: picked, page: shownPage })), 0) };
+  const readOff = await web.pickSite('https://024.bookkor.com/b');
+  assert.equal(readOff.book, '드래곤 키우는 2회차 헌터');
+  assert.equal(readOff.cover, 'https://024.bookkor.com/data/cover/77.jpg');
+  // No page (an older app): its browser title, as before.
+  window.GrimoireWeb = { pickFromSite: (id) => setTimeout(() => web.settleWeb(id, true, JSON.stringify({ url: 'https://k.example/b', title: 'B - Site', links: picked })), 0) };
+  assert.deepEqual([(await web.pickSite('https://k.example/b')).book, (await web.pickSite('https://k.example/b')).author], ['', '']);
   assert.match(java, /if \(c instanceof String && !\(\(String\) c\)\.isEmpty\(\)\) result\.put\("cover", c\);/);
   window.GrimoireWeb = { pickFromSite: (id) => setTimeout(() => web.settleWeb(id, true, JSON.stringify({ url: 'https://k.example/b' })), 0) };
   assert.deepEqual((await web.pickSite('https://k.example/b')).links, []);
   delete window.GrimoireWeb;
   const app = read('app/src/main/assets/www/js/app.js');
   assert.match(app, /\} else if \(el\('web-pick'\)\?\.checked && web\.canPickSite\(\)\) \{/);
-  assert.match(app, /title = picked\.title\.split\(\/\\s\+\[\|\\-–—·\]\\s\+\/\)\[0\] \|\| picked\.title;/);
+  assert.match(app, /title = picked\.book \|\| picked\.title\.split\(\/\\s\+\[\|\\-–—·\]\\s\+\/\)\[0\] \|\| picked\.title;\s+author = picked\.author \|\| '';/);
   assert.match(app, /cover = picked\.cover \|\| '';/);
   assert.match(java, /boolean closeShownIfOpen\(\) \{\s+if \(shown == null\) return false;\s+\/\/[^\n]*\n\s+shownPicking = false;/);
   // The pages made here closed, their timers with them.

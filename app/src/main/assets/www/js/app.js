@@ -12392,8 +12392,9 @@ async function findWebLinks() {
       }
       links = picked.links.map((link) => ({ url: link.url, text: link.text, chrome: false, kind: null }));
       pickListed = picked.listed || [];
-      // The page's title, less the site's name after it ("Book - Site").
-      title = picked.title.split(/\s+[|\-–—·]\s+/)[0] || picked.title;
+      // The book's name as Find reads it off a page; else the page's title, less the site's name after it ("Book - Site").
+      title = picked.book || picked.title.split(/\s+[|\-–—·]\s+/)[0] || picked.title;
+      author = picked.author || '';
       // The site's picture of the book, from the page picked on: "The site's cover" is it.
       cover = picked.cover || '';
     } else {
