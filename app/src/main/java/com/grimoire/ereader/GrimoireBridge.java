@@ -792,11 +792,14 @@ public class GrimoireBridge {
             for (android.app.ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(activity.getPackageName(), 0, 5)) {
                 if (exit.getTimestamp() <= seen) break;
                 if (!activity.getPackageName().equals(exit.getProcessName())) continue;
-                if (exit.getReason() != android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) continue;
+                int reason = exit.getReason();
+                if (reason != android.app.ApplicationExitInfo.REASON_CRASH_NATIVE
+                        && reason != android.app.ApplicationExitInfo.REASON_ANR) continue;
                 prefs.edit().putLong("nativeTraceSeen", exit.getTimestamp()).apply();
                 String report;
                 try (InputStream in = exit.getTraceInputStream()) {
-                    report = in == null ? null : tombstoneReport(in, exit);
+                    report = in == null ? null
+                            : reason == android.app.ApplicationExitInfo.REASON_ANR ? anrReport(in, exit) : tombstoneReport(in, exit);
                 }
                 if (report == null) return;
                 File file = GrimoireApp.crashFile(activity);
@@ -810,6 +813,50 @@ public class GrimoireBridge {
         } catch (Throwable e) {
             Log.w(TAG, "No native crash report", e);
         }
+    }
+
+    /**
+     * The app stopped responding (an ANR): Android's dump of every thread then. What
+     * matters is the main thread -- what it was doing instead of answering the screen --
+     * and, if it was waiting on a lock, the thread that held it. Both kept, as text.
+     */
+    @androidx.annotation.RequiresApi(30)
+    static String anrReport(InputStream in, android.app.ApplicationExitInfo exit) throws IOException {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        byte[] buffer = new byte[16384];
+        for (int n; (n = in.read(buffer)) > 0 && bytes.size() < 8 * 1024 * 1024; ) bytes.write(buffer, 0, n);
+        String dump = bytes.toString("UTF-8");
+        String[] blocks = dump.split("\n\s*\n");
+        String main = null;
+        for (String block : blocks) if (block.startsWith("\"main\"")) { main = block; break; }
+        StringBuilder out = new StringBuilder();
+        out.append("Stopped responding (").append(exit.getDescription() == null ? "no description" : exit.getDescription()).append(") ")
+                .append(new java.util.Date(exit.getTimestamp())).append('\n');
+        out.append("Error: the main thread was busy -- its stack below\n");
+        if (exit.getPss() > 0) out.append("Memory in use: ").append(exit.getPss() >> 10).append(" MB\n");
+        if (main == null) {
+            out.append("\n(no main thread in the dump)\n").append(dump, 0, Math.min(dump.length(), 3000));
+        } else {
+            out.append('\n').append(trimStack(main, 60)).append('\n');
+            java.util.regex.Matcher holder = Pattern.compile("held by (?:thread |tid=)(\\d+)").matcher(main);
+            if (holder.find()) {
+                Pattern tid = Pattern.compile("\\btid=" + holder.group(1) + "\\b");
+                for (String block : blocks) {
+                    if (block != main && tid.matcher(block.split("\n", 2)[0]).find()) {
+                        out.append("\nThe thread it waited on:\n").append(trimStack(block, 40)).append('\n');
+                        break;
+                    }
+                }
+            }
+        }
+        return out.length() > 8000 ? out.substring(0, 8000) : out.toString();
+    }
+
+    private static String trimStack(String block, int lines) {
+        String[] all = block.split("\n");
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < Math.min(lines, all.length); i++) out.append(all[i].replaceAll("\\s+$", "")).append('\n');
+        return out.toString();
     }
 
     /* What in a tombstone says why: the abort message and signal, which libraries
