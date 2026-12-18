@@ -3930,12 +3930,18 @@ await t("a site's name stamped into its chapters is taken out; a site read in th
   assert.match(bridgeOcr, /BOOKKOR_HOST = java\.util\.regex\.Pattern\.compile\("\(\^\|\\\\\.\)bookkor\\\\\.com\$"\);/);
   assert.match(bridgeOcr, /BOOKKOR_END = java\.util\.regex\.Pattern\.compile\("\^다음회차더보기"\);/);
   assert.match(bridgeOcr, /return BOOKKOR_HOST\.matcher\(host\)\.find\(\) \? BOOKKOR_END : null;/);
-  assert.match(bridgeOcr, /endLine\.matcher\(line\.getText\(\)\.replaceAll\("\\\\s\+", ""\)\)\.find\(\)/);
+  assert.match(bridgeOcr, /String bare = line\.getText\(\)\.replaceAll\("\\\\s\+", ""\);[\s\S]{0,400}if \(!endLine\.matcher\(bare\)\.find\(\)\) continue;/);
   assert.match(bridgeOcr, /if \(!Float\.isNaN\(ocrEndAt\) && base \+ box\.top \/ dpr >= ocrEndAt - 1\) continue;/);
   assert.match(bridgeOcr, /if \(!Float\.isNaN\(ocrEndAt\) && !ocrStopped\) ocrStop\(\);/);
   // Nothing above the list (a page with no chapter): the page's own kept, for web.js to know it and wait it out.
   assert.match(bridgeOcr, /boolean bare = !Float\.isNaN\(ocrEndAt\) && read < OCR_BARE_CHAPTER;\s+if \(paragraphs\.isEmpty\(\) \|\| bare \|\|/);
   assert.equal((bridgeOcr.match(/if \(ocrStopped\) \{ if \(ocrInFlight == 0\) ocrDone\(\); return; \}/g) || []).length, 2);
+  // Its "more" line misread: three or more of the list's own lines on a screen end the chapter at the first.
+  assert.match(bridgeOcr, /BOOKKOR_LISTED = java\.util\.regex\.Pattern\.compile\("\^\\\\d\{1,4\}\\\\s\*화\(\\\\s\|\$\)"\);/);
+  assert.match(bridgeOcr, /if \(listed >= 3 && \(Float\.isNaN\(ocrEndAt\) \|\| firstListed < ocrEndAt\)\) ocrEndAt = firstListed;/);
+  const listedLine = /^\d{1,4}\s*화(\s|$)/;
+  for (const line of ['72화 드래곤 키우는 2회차 헌터', '33화', '5 화 리턴 투 플레이어']) assert.ok(listedLine.test(line), line);
+  for (const line of ['“2회차 헌터라고?”', '제59화', '1화부터 다시 읽었다.', '10화를 넘겼다']) assert.ok(!listedLine.test(line), line);
   // The pattern as Java has it, tried on lines as the recogniser gives them.
   const end = /^다음회차더보기/;
   for (const line of ['다음 회차 더 보기', '다음회차 더보기', '다음 회차 더 보기 >']) assert.ok(end.test(line.replace(/\s+/g, '')), line);

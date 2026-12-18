@@ -1968,14 +1968,25 @@ public class WebBridge {
             // The site's line that ends the chapter (bookkor), if it is on this screen: where it is.
             java.util.regex.Pattern endLine = ocrEndLine();
             if (endLine != null) {
+                /* Or, its "more" line misread ("다음 회자 더 보기"), the list itself: three or more
+                 * of its lines ("72화 드래곤 키우는…") on one screen -- the chapter ends at the first. */
+                float firstListed = Float.NaN;
+                int listed = 0;
                 for (Text.TextBlock block : text.getTextBlocks()) {
                     for (Text.Line line : block.getLines()) {
                         Rect box = line.getBoundingBox();
-                        if (box == null || !endLine.matcher(line.getText().replaceAll("\\s+", "")).find()) continue;
+                        if (box == null) continue;
+                        String bare = line.getText().replaceAll("\\s+", "");
                         float at = base + box.top / dpr;
+                        if (BOOKKOR_LISTED.matcher(line.getText().trim()).find()) {
+                            listed++;
+                            if (Float.isNaN(firstListed) || at < firstListed) firstListed = at;
+                        }
+                        if (!endLine.matcher(bare).find()) continue;
                         if (Float.isNaN(ocrEndAt) || at < ocrEndAt) ocrEndAt = at;
                     }
                 }
+                if (listed >= 3 && (Float.isNaN(ocrEndAt) || firstListed < ocrEndAt)) ocrEndAt = firstListed;
             }
             for (Text.TextBlock block : text.getTextBlocks()) {
                 for (Text.Line line : block.getLines()) {
@@ -2115,6 +2126,8 @@ public class WebBridge {
      * every episode under it, in the chapter's own box (read with spaces taken out). */
     private static final java.util.regex.Pattern BOOKKOR_HOST = java.util.regex.Pattern.compile("(^|\\.)bookkor\\.com$");
     private static final java.util.regex.Pattern BOOKKOR_END = java.util.regex.Pattern.compile("^다음회차더보기");
+    /** A line of bookkor's list of episodes: "72화 드래곤 키우는 2회차 헌터", or "33화" alone. */
+    private static final java.util.regex.Pattern BOOKKOR_LISTED = java.util.regex.Pattern.compile("^\\d{1,4}\\s*화(\\s|$)");
     /** Fewer characters than this above bookkor's list: no chapter on the page. */
     private static final int OCR_BARE_CHAPTER = 200;
     private static final long OCR_SCREEN_MS = 20000;
