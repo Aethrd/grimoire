@@ -8675,6 +8675,32 @@ function sitesInUse() {
 }
 
 /** How many books of each site are downloading now: the queue's, and Build's own. */
+/* The limits lowered with books under way: the books past them -- the latest
+ * started -- step back into line once the chapter under way is in (as a book
+ * resumed by hand takes its place back), and the rest carry on. Raised, it was
+ * only that more could start; lowered, they all ran on, taking turns at one
+ * site's pages, and the one meant to carry on waited on the other's. */
+function stepBackOver() {
+  const going = webQueue
+    .filter((job) => job.status === 'running')
+    .map((job) => ({ job, under: queueJobs.get(job.id) }))
+    .filter(({ under }) => under && !under.pausing)
+    .sort((a, b) => (a.under.startedAt || 0) - (b.under.startedAt || 0));
+  const perSite = new Map();
+  let kept = 0;
+  for (const { job, under } of going) {
+    const site = siteOfJob(job);
+    const ofSite = perSite.get(site) || 0;
+    if (kept < queueState.atOnce && ofSite < queueState.perSite) {
+      kept += 1;
+      perSite.set(site, ofSite + 1);
+      continue;
+    }
+    under.yielding = true;
+    under.pausing = true;
+  }
+}
+
 function siteCounts() {
   const counts = new Map();
   const add = (site) => counts.set(site, (counts.get(site) || 0) + 1);
@@ -9425,14 +9451,16 @@ function paintQueue() {
       once.appendChild(row);
       return range;
     };
-    slider('At once', QUEUE_AT_ONCE_MAX, queueState.atOnce, (n) => { queueState.atOnce = n; saveQueue(); pumpQueue(); });
+    slider('At once', QUEUE_AT_ONCE_MAX, queueState.atOnce, (n) => { queueState.atOnce = n; stepBackOver(); saveQueue(); pumpQueue(); });
     // Per site: one, unless set higher -- each more asks that site as often again.
     slider('Per site', QUEUE_PER_SITE_MAX, queueState.perSite, (n) => {
       if (n === queueState.perSite) return;
       queueState.perSite = n;
+      stepBackOver();
       saveQueue();
       pumpQueue();
-      if (n > 1) toast(`Up to ${n} books from one site at once — each at the site's delay, so it is asked ${n} times as often.`, 6000);
+      if (n > 1) toast(`Up to ${n} books from one site at once — each at the site's delay, so it is asked ${n} times as often. `
+        + 'A site read in the browser (OCR, or "Read in the browser") still opens one page at a time, so its books take turns: no faster.', 8000);
     });
     if (count('done') && !locked) {
       const clear = document.createElement('button');

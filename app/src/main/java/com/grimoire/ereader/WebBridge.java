@@ -379,8 +379,17 @@ public class WebBridge {
                 job.readWait = readWait;
                 // One page of a site at a time: another of its pages waits its turn here.
                 String siteKey = job.site == null ? address : job.site;
+                /* Never longer than the app waits for this page (web.js, fetchNative): given up
+                 * there, it is not left here holding one of the few threads every site's pages
+                 * share -- a few such, and nothing from any site was read until the app was
+                 * closed and opened again. */
+                final long turnBy = System.currentTimeMillis() + (pressGap >= 0 ? PRESS_MAX_MS : RENDER_WAIT_MS) + (ocr ? OCR_MAX_MS : 0) + (pictureBook ? PB_MAX_MS : 0) + readWait;
                 synchronized (renderingSites) {
-                    while (renderingSites.contains(siteKey) && stops.get() == askedAt && !clearedSince(address, requestedAt)) renderingSites.wait();
+                    while (renderingSites.contains(siteKey) && stops.get() == askedAt && !clearedSince(address, requestedAt)) {
+                        long left = turnBy - System.currentTimeMillis();
+                        if (left <= 0) throw new IOException("the site's other page took too long");
+                        renderingSites.wait(Math.min(left, 5000));
+                    }
                     // Paused while it waited: not opened.
                     if (stops.get() != askedAt) throw new IOException("paused");
                     // Its address cleared on the page while it waited: not opened either -- no request the reader no longer wants.
@@ -1890,7 +1899,10 @@ public class WebBridge {
                 try {
                     text = Tasks.await(recogniser(script, lane).process(InputImage.fromBitmap(part, 0)),
                             OCR_SCREEN_MS, TimeUnit.MILLISECONDS);
-                } catch (Exception e) {
+                } catch (Throwable e) {
+                    /* Anything at all -- out of memory with two readers, say -- costs this
+                     * screen, never the chapter: its answer is still put in (as none), or the
+                     * page would wait on it to the end of its time, and the site's next with it. */
                     Log.w(TAG, "Could not read a screen of the page", e);
                 } finally {
                     part.recycle();

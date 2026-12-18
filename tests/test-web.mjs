@@ -2142,7 +2142,7 @@ await t('a rendered page that holds another chapter than the one asked for is no
   const java = read('app/src/main/java/com/grimoire/ereader/WebBridge.java');
   assert.match(java, /renderer = Executors\.newFixedThreadPool\(RENDER_BROWSERS\)/);
   // A page asked for before a Pause, still waiting its turn, is not opened after it.
-  assert.match(java, /while \(renderingSites\.contains\(siteKey\) && stops\.get\(\) == askedAt && !clearedSince\(address, requestedAt\)\) renderingSites\.wait\(\);\s+\/\/[^\n]*\n\s+if \(stops\.get\(\) != askedAt\) throw new IOException\("paused"\);/);
+  assert.match(java, /while \(renderingSites\.contains\(siteKey\) && stops\.get\(\) == askedAt && !clearedSince\(address, requestedAt\)\) \{[\s\S]{0,300}renderingSites\.wait\(Math\.min\(left, 5000\)\);\s+\}\s+\/\/[^\n]*\n\s+if \(stops\.get\(\) != askedAt\) throw new IOException\("paused"\);/);
   // A cleared link's list page still waiting its turn is never opened.
   assert.match(java, /if \(clearedSince\(address, requestedAt\)\) throw new IOException\("cleared"\);\s+renderingSites\.add\(siteKey\);/);
   assert.match(java, /public void stopAll\(\) \{\s+stops\.incrementAndGet\(\);/);
@@ -3920,6 +3920,11 @@ await t("a site's name stamped into its chapters is taken out; a site read in th
   assert.match(bridgeOcr, /final String key = lane == 0 \? script : script \+ "#" \+ lane;/);
   assert.match(bridgeOcr, /while \(ocrRead\.containsKey\(ocrMerged\)\) \{/);
   assert.match(bridgeOcr, /return ocrTwo \? 3 : 2;/);
+  // A page waiting its site's turn gives up no later than the app does: never a thread held for good.
+  assert.match(bridgeOcr, /final long turnBy = System\.currentTimeMillis\(\) \+ \(pressGap >= 0 \? PRESS_MAX_MS : RENDER_WAIT_MS\) \+ \(ocr \? OCR_MAX_MS : 0\) \+ \(pictureBook \? PB_MAX_MS : 0\) \+ readWait;/);
+  assert.match(bridgeOcr, /if \(left <= 0\) throw new IOException\("the site's other page took too long"\);\s+renderingSites\.wait\(Math\.min\(left, 5000\)\);/);
+  // A screen that fails in any way (an Error too) is put in as none: never a chapter waiting on it to its time limit.
+  assert.match(bridgeOcr, /\} catch \(Throwable e\) \{[\s\S]{0,400}\} finally \{\s+part\.recycle\(\);[\s\S]{0,300}main\.post\(\(\) -> ocrScreenRead\(index, read\)\);/);
   // bookkor: its episode list, in the chapter's box, is not read on to the time limit nor kept: the chapter
   // ends at "다음 회차 더 보기" (spaces aside), no screen past it taken; bookkor only.
   assert.match(bridgeOcr, /BOOKKOR_HOST = java\.util\.regex\.Pattern\.compile\("\(\^\|\\\\\.\)bookkor\\\\\.com\$"\);/);

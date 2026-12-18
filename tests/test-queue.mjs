@@ -404,6 +404,12 @@ await t('per site set to two: two books of one site side by side, and no more', 
   assert.match(app, /took\.under\.yielding = true;\s+took\.under\.pausing = true;/);
   assert.match(app, /if \(byHand\) job\.pausedAt = Date\.now\(\);/);
   assert.match(app, /job\.status = 'running';\s+delete job\.resumed;/);
+  /* Lowered with books under way: the latest started past the limits step back into line once the chapter
+   * under way is in (queued, not paused); the earliest carry on -- not all running on, taking turns at one site. */
+  assert.match(app, /queueState\.perSite = n;\s+stepBackOver\(\);/);
+  assert.match(app, /queueState\.atOnce = n; stepBackOver\(\);/);
+  assert.match(app, /\.sort\(\(a, b\) => \(a\.under\.startedAt \|\| 0\) - \(b\.under\.startedAt \|\| 0\)\);/);
+  assert.match(app, /if \(kept < queueState\.atOnce && ofSite < queueState\.perSite\) \{[\s\S]{0,120}continue;\s+\}\s+under\.yielding = true;\s+under\.pausing = true;/);
   setSlider('Per site', 1);
   await new Promise((r) => setTimeout(r, 30));
   assert.equal((await store.settings()).queuePerSite, 1);
