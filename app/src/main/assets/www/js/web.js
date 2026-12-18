@@ -2984,13 +2984,25 @@ export async function readPage(link, index, {
   if (waitLine) throw Object.assign(new Error(`the page still said “${waitLine}” — its chapter had not come`), { notLoaded: true });
   /* bookkor, now and then for a run of chapters (6 to 26 in a row, OCR or none):
    * the page with the site's list of episodes and no chapter at all -- kept, it was
-   * a chapter of "46화 …" lines (47 of one book's 346). A run, where a reader browsing
-   * sees every chapter, is the site holding chapters back from a reader asking too
-   * often: waited out as "too many requests" is (a minute, then three, then ten, and
-   * every page after more widely spaced), never kept; if it never comes, the download
-   * stops there, saying so. */
+   * a chapter of "46화 …" lines (47 of one book's 346). A reader's own browser has
+   * the chapter at the same time -- and the app's own came back on another network
+   * (mobile data for wi-fi): the site holding chapters back from the app's browser,
+   * on that network, after many pages asked of it. Waited out as "too many requests"
+   * is (a minute, then three, then ten; every page after spaced wider), never asked
+   * again at once -- and each next try a fuller browser (everything let in, other
+   * sites' scripts and adverts too, then more patience: askAgain), what worked learned
+   * for the site's next pages. Never kept. What else the page said is in the reason,
+   * so why it held no chapter can be seen. */
   if (listOnly(page.url, text)) {
-    throw Object.assign(new Error('the site sent its list of episodes without the chapter — held back, most likely for asking too often'), { notLoaded: true, siteFailed: true });
+    const words = tidy(heldText).split(' ').filter(Boolean);
+    const often = new Map();
+    for (const word of words) often.set(word, (often.get(word) || 0) + 1);
+    // Besides the list: not its "46화"s, nor the book's name said on every line of it.
+    const besides = words.filter((word) => !/^\d+화$/.test(word) && often.get(word) < 5 && !/^(다음|회차|더|보기)$/.test(word))
+      .join(' ').slice(0, 140);
+    askAgain(link.url, false);
+    throw Object.assign(new Error(`the page held the site’s list of episodes and no chapter${besides ? ` (it also said “${besides}”)` : ''}`
+      + ' — held back, most likely for asking too often'), { notLoaded: true, siteFailed: true });
   }
   // The site's own name stamped into the story ("heｔusｈｕ•cｏｍ", "和-图-书"): taken out.
   const marks = siteMarks(page.url, doc);

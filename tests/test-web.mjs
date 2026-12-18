@@ -1937,9 +1937,38 @@ await t('bookkor: a page with its list of episodes and no chapter is never kept 
   assert.match(read('app/src/main/assets/www/js/app.js'), /waiting: !!web\.waitScreen\(chapter\.html\) \|\| web\.listOnly\(chapter\.from, text\(chapter\.html\)\) \}\)\)\);/);
   // Thrown as a page whose chapter had not come: read again, more patiently, never kept.
   const webJs = read('app/src/main/assets/www/js/web.js');
-  assert.match(webJs, /if \(listOnly\(page\.url, text\)\) \{\s+throw Object\.assign\(new Error\('the site sent its list of episodes without the chapter — held back, most likely for asking too often'\), \{ notLoaded: true, siteFailed: true \}\);/);
+  // Waited out as a site holding chapters back is (minutes apart, every page after spaced wider) -- never asked again
+  // at once -- each next try a fuller browser (everything let in, then more patience). What else it said, in the reason.
+  assert.match(webJs, /askAgain\(link\.url, false\);\s+throw Object\.assign\(new Error\(`the page held the site’s list of episodes and no chapter\$\{besides \? ` \(it also said “\$\{besides\}”\)` : ''\}`\s+\+ ' — held back, most likely for asking too often'\), \{ notLoaded: true, siteFailed: true \}\);/);
   // Waited out as a site turning a reader away is: minutes apart, and every page after spaced wider.
   assert.equal(web.siteFailed(Object.assign(new Error('x'), { siteFailed: true })), true);
+});
+
+await t('bookkor: a list-only page is asked again with everything let in, and what worked is kept for the site\'s next pages', async () => {
+  const series = '드래곤 키우는 2회차 헌터';
+  const listPage = `<html><head><title>${series}</title></head><body><nav>홈 소설 웹툰</nav><div class="view"><span>${series}</span>`
+    + `<ul><li>다음 회차 더 보기</li>${Array.from({ length: 30 }, (_, i) => `<li><span>${30 - i}화 ${series}</span></li>`).join('')}</ul>`
+    + '<p class="notice">광고 차단을 해제해 주세요</p></div></body></html>';
+  const chapterPage = `<html><head><title>${series}</title></head><body><div class="view"><h1>제5화</h1>`
+    + Array.from({ length: 40 }, (_, i) => `<p>연우는 ${i}번째로 샤르를 돌아보았다. 도서관의 문은 조용히 열려 있었다.</p>`).join('') + '</div></body></html>';
+  const url = 'https://024.bookkor.com/%EB%93%9C%EB%9E%98%EA%B3%A4/5885-ep-9000005';
+  const asked = [];
+  const fetchPage = async (address) => {
+    asked.push(address);
+    return { url: address, blob: new Blob([asked.length === 1 ? listPage : chapterPage]), type: 'text/html', rendered: true };
+  };
+  const quick = { retry: 0, refresh: [0, 0, 0], backoff: [0, 0], cool: 0 };
+  const reasons = [];
+  const got = await web.readPages([{ url, text: '5화' }], { fetchPage, gap: 0, pictures: false, patience: quick,
+    onProgress: (f, d, n, message, now) => { if (now?.kind === 'failed') reasons.push(message); } });
+  assert.equal(got.chapters.length, 1);
+  assert.match(got.chapters[0].html, /연우는 0번째로/);
+  assert.equal(asked.length, 2);
+  // The second try had everything let in; the site's next chapters start so.
+  assert.equal(web.siteNeedsOf('https://024.bookkor.com/other/1-ep-2').open, true);
+  // What else the page said is in the reason (here a notice), not the list.
+  assert.ok(reasons.some((reason) => /광고 차단을 해제해 주세요/.test(reason)), JSON.stringify(reasons));
+  assert.ok(reasons.every((reason) => !/“[^”]*\d+화[^”]*”/.test(reason)), JSON.stringify(reasons));
 });
 
 /* ── We Tried TLS: its list from its own API ──────────────────────────── */
