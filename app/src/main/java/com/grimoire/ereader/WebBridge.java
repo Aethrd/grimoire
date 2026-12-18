@@ -2018,7 +2018,11 @@ public class WebBridge {
              * words as sent stay -- garbled, perhaps, but not a chapter quietly cut short. */
             int read = 0;
             for (String p : paragraphs) read += p.replaceAll("\\s+", "").length();
-            if (paragraphs.isEmpty() || (lastStory > 0 && read < lastStory * OCR_MIN_SHARE)) {
+            /* bookkor's page with no chapter, its list of episodes alone: next to nothing read
+             * above the list's line. The page's own kept, so it is known for what it is
+             * (web.js, listOnly) and waited out -- not a chapter of the book's name. */
+            boolean bare = !Float.isNaN(ocrEndAt) && read < OCR_BARE_CHAPTER;
+            if (paragraphs.isEmpty() || bare || (lastStory > 0 && read < lastStory * OCR_MIN_SHARE)) {
                 Log.w(TAG, "OCR read " + read + " characters of a story of " + lastStory + ": the page's own kept");
                 ocrLines = 0;
                 then.run();
@@ -2099,6 +2103,8 @@ public class WebBridge {
      * every episode under it, in the chapter's own box (read with spaces taken out). */
     private static final java.util.regex.Pattern BOOKKOR_HOST = java.util.regex.Pattern.compile("(^|\\.)bookkor\\.com$");
     private static final java.util.regex.Pattern BOOKKOR_END = java.util.regex.Pattern.compile("^다음회차더보기");
+    /** Fewer characters than this above bookkor's list: no chapter on the page. */
+    private static final int OCR_BARE_CHAPTER = 200;
     private static final long OCR_SCREEN_MS = 20000;
     private static final long OCR_MAX_MS = 180000;
     private static final int OCR_MAX_SCREENS = 120;

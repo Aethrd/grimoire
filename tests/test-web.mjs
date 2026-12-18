@@ -1927,7 +1927,9 @@ await t('bookkor: a page with its list of episodes and no chapter is never kept 
   assert.equal(web.listOnly('https://024.bookkor.com/x/1-ep-2', `1화 2화 3화 4화 5화를 다시 읽었다. ${story}`), false);
   // Thrown as a page whose chapter had not come: read again, more patiently, never kept.
   const webJs = read('app/src/main/assets/www/js/web.js');
-  assert.match(webJs, /if \(listOnly\(page\.url, text\)\) throw Object\.assign\(new Error\('the page held only the site’s list of episodes — its chapter had not come'\), \{ notLoaded: true \}\);/);
+  assert.match(webJs, /if \(listOnly\(page\.url, text\)\) \{\s+throw Object\.assign\(new Error\('the site sent its list of episodes without the chapter — held back, most likely for asking too often'\), \{ notLoaded: true, siteFailed: true \}\);/);
+  // Waited out as a site turning a reader away is: minutes apart, and every page after spaced wider.
+  assert.equal(web.siteFailed(Object.assign(new Error('x'), { siteFailed: true })), true);
 });
 
 /* ── We Tried TLS: its list from its own API ──────────────────────────── */
@@ -3916,6 +3918,8 @@ await t("a site's name stamped into its chapters is taken out; a site read in th
   assert.match(bridgeOcr, /endLine\.matcher\(line\.getText\(\)\.replaceAll\("\\\\s\+", ""\)\)\.find\(\)/);
   assert.match(bridgeOcr, /if \(!Float\.isNaN\(ocrEndAt\) && base \+ box\.top \/ dpr >= ocrEndAt - 1\) continue;/);
   assert.match(bridgeOcr, /if \(!Float\.isNaN\(ocrEndAt\) && !ocrStopped\) ocrStop\(\);/);
+  // Nothing above the list (a page with no chapter): the page's own kept, for web.js to know it and wait it out.
+  assert.match(bridgeOcr, /boolean bare = !Float\.isNaN\(ocrEndAt\) && read < OCR_BARE_CHAPTER;\s+if \(paragraphs\.isEmpty\(\) \|\| bare \|\|/);
   assert.equal((bridgeOcr.match(/if \(ocrStopped\) \{ if \(ocrInFlight == 0\) ocrDone\(\); return; \}/g) || []).length, 2);
   // The pattern as Java has it, tried on lines as the recogniser gives them.
   const end = /^다음회차더보기/;
@@ -3930,7 +3934,7 @@ await t("a site's name stamped into its chapters is taken out; a site read in th
    * about as much as the page holds; a screen's cut line left for the next screen. */
   const bridge = read('app/src/main/java/com/grimoire/ereader/WebBridge.java');
   assert.match(bridge, /if \(ocr && there && !checkingAccess\) \{\s+if \(!ocrAuto\) \{ readStory\(this::copyPage\); return; \}/);
-  assert.match(bridge, /if \(paragraphs\.isEmpty\(\) \|\| \(lastStory > 0 && read < lastStory \* OCR_MIN_SHARE\)\) \{/);
+  assert.match(bridge, /if \(paragraphs\.isEmpty\(\) \|\| bare \|\| \(lastStory > 0 && read < lastStory \* OCR_MIN_SHARE\)\) \{/);
   assert.match(bridge, /if \(!end && box\.bottom >= partH - band \* dpr\) \{\s+cut = Math\.min\(cut, box\.top\);\s+continue;/);
   // Screens overlap: a line read on the screen before is kept once; the foot's band left for the next.
   assert.match(bridge, /if \(lineTop < ocrCovered - box\.height\(\) \/ dpr \* 0\.5f\) continue;/);

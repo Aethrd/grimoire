@@ -2982,11 +2982,16 @@ export async function readPage(link, index, {
    * never comes, the download stops there, saying so. */
   const waitLine = waitScreen(body);
   if (waitLine) throw Object.assign(new Error(`the page still said “${waitLine}” — its chapter had not come`), { notLoaded: true });
-  /* bookkor, now and then for a run of chapters: the page with the site's list of
-   * episodes and no chapter at all -- kept, it was a chapter of "46화 …" lines (47 of
-   * one book's 346). Never kept: read again, more patiently, as a page still saying
-   * to wait is; if it never comes, the download stops there, saying so. */
-  if (listOnly(page.url, text)) throw Object.assign(new Error('the page held only the site’s list of episodes — its chapter had not come'), { notLoaded: true });
+  /* bookkor, now and then for a run of chapters (6 to 26 in a row, OCR or none):
+   * the page with the site's list of episodes and no chapter at all -- kept, it was
+   * a chapter of "46화 …" lines (47 of one book's 346). A run, where a reader browsing
+   * sees every chapter, is the site holding chapters back from a reader asking too
+   * often: waited out as "too many requests" is (a minute, then three, then ten, and
+   * every page after more widely spaced), never kept; if it never comes, the download
+   * stops there, saying so. */
+  if (listOnly(page.url, text)) {
+    throw Object.assign(new Error('the site sent its list of episodes without the chapter — held back, most likely for asking too often'), { notLoaded: true, siteFailed: true });
+  }
   // The site's own name stamped into the story ("heｔusｈｕ•cｏｍ", "和-图-书"): taken out.
   const marks = siteMarks(page.url, doc);
   if (marks) {
