@@ -788,27 +788,37 @@ public class GrimoireBridge {
             android.app.ActivityManager manager = (android.app.ActivityManager) activity.getSystemService(Context.ACTIVITY_SERVICE);
             if (manager == null) return;
             android.content.SharedPreferences prefs = activity.getSharedPreferences("work", Context.MODE_PRIVATE);
-            long seen = prefs.getLong("nativeTraceSeen", 0);
-            for (android.app.ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(activity.getPackageName(), 0, 5)) {
-                if (exit.getTimestamp() <= seen) break;
+            /* v2: read again once with each library named by its app, so the crashes and
+             * freezes already reported are reported better. Every unread one, newest first
+             * (at most three), together. */
+            long seen = prefs.getLong("exitTraceSeen.v2", 0);
+            long newest = seen;
+            StringBuilder reports = new StringBuilder();
+            int found = 0;
+            for (android.app.ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(activity.getPackageName(), 0, 8)) {
+                if (exit.getTimestamp() <= seen || found >= 3) break;
                 if (!activity.getPackageName().equals(exit.getProcessName())) continue;
                 int reason = exit.getReason();
                 if (reason != android.app.ApplicationExitInfo.REASON_CRASH_NATIVE
                         && reason != android.app.ApplicationExitInfo.REASON_ANR) continue;
-                prefs.edit().putLong("nativeTraceSeen", exit.getTimestamp()).apply();
+                newest = Math.max(newest, exit.getTimestamp());
                 String report;
                 try (InputStream in = exit.getTraceInputStream()) {
                     report = in == null ? null
                             : reason == android.app.ApplicationExitInfo.REASON_ANR ? anrReport(in, exit) : tombstoneReport(in, exit);
                 }
-                if (report == null) return;
-                File file = GrimoireApp.crashFile(activity);
-                // A Java crash's own report, if there is one, is the better one.
-                if (file.exists()) return;
-                try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
-                    out.write(report.getBytes(StandardCharsets.UTF_8));
-                }
-                return;
+                if (report == null) continue;
+                if (found++ > 0) reports.append("\n\n==========\n\n");
+                reports.append(report.length() > 3900 ? report.substring(0, 3900) : report);
+            }
+            if (newest > seen) prefs.edit().putLong("exitTraceSeen.v2", newest).apply();
+            if (found == 0) return;
+            File file = GrimoireApp.crashFile(activity);
+            // A Java crash's own report, if there is one, is the better one.
+            if (file.exists()) return;
+            String text = reports.length() > 8000 ? reports.substring(0, 8000) : reports.toString();
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+                out.write(text.getBytes(StandardCharsets.UTF_8));
             }
         } catch (Throwable e) {
             Log.w(TAG, "No native crash report", e);
@@ -862,8 +872,12 @@ public class GrimoireBridge {
     /* What in a tombstone says why: the abort message and signal, which libraries
      * were on the stacks (most often first), the threads, and the functions. */
     private static final Pattern WHY = Pattern.compile(
-            "(?i)check failed|fatal|abort|out of memory|\\boom\\b|sig(?:abrt|segv|bus|ill|fpe|trap|sys)|fault addr|null pointer|cause:|terminating|exception");
-    private static final Pattern LIBRARY = Pattern.compile("([A-Za-z0-9_.+-]+\\.(?:so|apk|oat|odex|vdex))\\b");
+            "(?i)check failed|fatal|abort|out of memory|\\boom\\b|sig(?:abrt|segv|bus|ill|fpe|trap|sys)|segv_|bus_|_maperr|_accerr|_mte|fault addr|null pointer|use.after.free|cause:|terminating|exception");
+    /* A library on a stack, by where it came from: a library inside an APK is named
+     * with the app it belongs to (Grimoire's own -- ML Kit -- or the web engine's,
+     * Trichrome or WebView), not as one more "base.apk". */
+    private static final Pattern LIBRARY = Pattern.compile(
+            "(?:/data/app/(?:~~[^/]+/)?([A-Za-z0-9_.]+?)(?:-[^/]*)?/)?(?:[^\\s!\"]*/)?([A-Za-z0-9_.+-]+\\.(?:so|apk|oat|odex|vdex))(?:!([A-Za-z0-9_.+-]+\\.so))?");
 
     @androidx.annotation.RequiresApi(30)
     static String tombstoneReport(InputStream in, android.app.ApplicationExitInfo exit) throws IOException {
@@ -879,7 +893,11 @@ public class GrimoireBridge {
         for (String word : words) {
             if (WHY.matcher(word).find() && word.length() <= 400 && why.size() < 12) why.add(word);
             java.util.regex.Matcher library = LIBRARY.matcher(word);
-            while (library.find()) libraries.merge(library.group(1), 1, Integer::sum);
+            while (library.find()) {
+                String name = library.group(3) != null ? library.group(3) : library.group(2);
+                if (library.group(1) != null) name = library.group(1) + " " + name;
+                libraries.merge(name, 1, Integer::sum);
+            }
             if (word.length() <= 40 && word.matches("(?i).*(thread|main|cr[a-z]+main|chrome_|binder|mlkit|vision|render|gpu|jit|hwui|ocr).*")
                     && !word.contains("/") && threads.size() < 16) threads.add(word);
             if (word.length() <= 200 && (word.contains("::") || word.startsWith("_Z") || word.startsWith("Java_"))
