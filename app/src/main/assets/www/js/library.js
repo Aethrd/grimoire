@@ -2681,10 +2681,58 @@ const FIELDS = [
   ['tags', 2],
 ];
 
-const fold = (text) => String(text ?? '')
+/* ── what a search compares ───────────────────────────────────────────────
+ *
+ * Text as a search sees it: accents off (é is e), case off, every run of
+ * spaces one space -- and, for Korean, Hangul kept whole. It was decomposed
+ * to its letters (NFKD) and left so: a match was found, but a syllable was
+ * then two or three characters, so the place found in a chapter was not the
+ * place in its text (the snippet and the jump landed off), and 소 matched
+ * inside 속. Now composed again after the accents come off.
+ *
+ * And what cannot be seen is dropped: zero-width spaces and joiners, the
+ * byte-order mark, soft hyphens, direction marks, Hangul fillers. Text copied
+ * from a web page often carries one -- the same words twice that the phone's
+ * clipboard keeps as two -- and a search for it found nothing.
+ */
+const INVISIBLE = /[\p{Cf}\u115F\u1160\u3164\uFFA0]/gu;
+export const searchFold = (text) => String(text ?? '')
   .normalize('NFKD')
   .replace(/[\u0300-\u036f]/g, '')
+  .normalize('NFKC')
+  .replace(INVISIBLE, '')
+  .replace(/\s+/g, ' ')
   .toLowerCase();
+
+/**
+ * A text folded for searching, with where each folded character came from:
+ * `at[i]` is the place in the text of folded character i (`at[folded.length]`
+ * the text's end). `at` is null when the two line up one for one -- nearly
+ * always, so a book searched every keystroke pays nothing for this.
+ */
+export function searchFoldMap(text) {
+  const plain = String(text ?? '');
+  const folded = searchFold(plain);
+  if (folded.length === plain.length) return { folded, at: null };
+  const pieces = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(plain), (x) => [x.segment, x.index])
+    : Array.from(plain.matchAll(/[\s\S]/gu), (m) => [m[0], m.index]);
+  const at = [];
+  let out = '';
+  for (const [piece, index] of pieces) {
+    const part = searchFold(piece);
+    if (part === ' ' && out.endsWith(' ')) continue;
+    for (let k = 0; k < part.length; k += 1) at.push(index);
+    out += part;
+  }
+  at.push(plain.length);
+  return { folded: out, at };
+}
+
+/** Without its spaces: Korean is spaced as each source likes (천하제일인의 소꿉친구, 천하제일인의소꿉친구). */
+const unspaced = (text) => text.replace(/ /g, '');
+
+const fold = searchFold;
 
 function fieldsOf(book) {
   return {
@@ -2709,6 +2757,20 @@ function scoreBook(book, words, only) {
   const fields = fieldsOf(book);
   const wanted = only ? FIELDS.filter(([name]) => only.includes(name)) : FIELDS;
 
+  /* Spaced otherwise than typed (Korean, most of all): the words run together, in a
+   * field run together, are a match -- as good as the phrase typed whole. */
+  const together = unspaced(words.join(''));
+  const runTogether = () => {
+    let best = 0;
+    for (const [name, weight] of wanted) {
+      const value = fields[name];
+      if (!value || together.length < 2) continue;
+      const at = unspaced(value).indexOf(together);
+      if (at >= 0) best = Math.max(best, weight * (at === 0 ? 2 : 1) * words.length + (name === 'title' || name === 'shown' ? 8 : 0));
+    }
+    return best;
+  };
+
   let score = 0;
   for (const word of words) {
     let best = 0;
@@ -2722,7 +2784,7 @@ function scoreBook(book, words, only) {
       const edge = at === 0 ? 2 : /\s|[-–—:,.]/.test(value[at - 1] || '') ? 1.5 : 1;
       best = Math.max(best, weight * edge);
     }
-    if (!best) return 0;          // every word must match something
+    if (!best) return runTogether();   // every word must match something -- or all of them, run together
     score += best;
   }
 

@@ -352,4 +352,49 @@ await t('the measurement is per book, not per page', async () => {
   assert.match(mixSource, /const step = Math\.max\(1, Math\.floor\(blobs\.length \/ take\)\)/);
 });
 
+await t('Korean: found whatever its spacing, with invisible characters, decomposed or not -- and only whole syllables', async () => {
+  const library = await import(new URL('../app/src/main/assets/www/js/library.js', import.meta.url).href);
+  const books = [
+    { title: '천하제일인의 소꿉친구', author: '작가' },
+    { title: '속도의 기사', author: '다른이' },
+  ];
+  const titles = (query) => library.findBooks(books, query).map((b) => b.title);
+  assert.deepEqual(titles('천하제일인의 소꿉친구'), ['천하제일인의 소꿉친구']);
+  // Spaced otherwise, or not at all.
+  assert.deepEqual(titles('천하제일인의소꿉친구'), ['천하제일인의 소꿉친구']);
+  assert.deepEqual(titles('천하 제일인의 소꿉 친구'), ['천하제일인의 소꿉친구']);
+  // Copied with what cannot be seen: a zero-width space, a byte-order mark, a no-break space.
+  assert.deepEqual(titles('\uFEFF천하제일인의\u00A0소꿉\u200B친구'), ['천하제일인의 소꿉친구']);
+  // Decomposed Hangul (as some files and sites give it) is the same text.
+  assert.deepEqual(titles('천하제일인의 소꿉친구'.normalize('NFD')), ['천하제일인의 소꿉친구']);
+  // A syllable is a syllable: 소 is not found inside 속.
+  assert.deepEqual(titles('소꿉'), ['천하제일인의 소꿉친구']);
+  assert.ok(!titles('소').includes('속도의 기사'));
+  // Accents still off for Latin text.
+  assert.equal(library.searchFold('Café  Noël'), 'cafe noel');
+});
+
+await t('a match in a chapter is placed where it is in the text, Korean and invisible characters and all', async () => {
+  const library = await import(new URL('../app/src/main/assets/www/js/library.js', import.meta.url).href);
+  const text = '그는\u200B 말했다.  “천하제일인의\u00A0소꿉친구라니?” 그리고 Café 앞에서.';
+  const { folded, at } = library.searchFoldMap(text);
+  const place = (query) => {
+    const needle = library.searchFold(query);
+    const found = folded.indexOf(needle);
+    assert.ok(found >= 0, query);
+    const start = at ? at[found] : found;
+    const end = at ? at[found + needle.length] : found + needle.length;
+    return text.slice(start, end);
+  };
+  assert.equal(place('천하제일인의 소꿉친구'), '천하제일인의\u00A0소꿉친구');
+  assert.equal(place('cafe'), 'Café');
+  assert.equal(place('말했다. “'), '말했다.  “');
+  // Plain text lines up one for one: no map built.
+  assert.equal(library.searchFoldMap('천하제일인의 소꿉친구').at, null);
+  // And the in-book search uses the map for the jump and the snippet.
+  const screens = fs.readFileSync(new URL('../app/src/main/assets/www/js/screens.js', import.meta.url), 'utf8');
+  assert.match(screens, /const \{ folded, at: origin \} = library\.searchFoldMap\(text\);/);
+  assert.match(screens, /anchor: at,\s+snippet: snippetAt\(text, at, Math\.max\(1, end - at\)\)/);
+});
+
 console.log(`\n${pass} assertions passed`);

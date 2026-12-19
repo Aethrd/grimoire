@@ -623,7 +623,10 @@ let matchCursor = 0;
 let findTimer = null;
 const MAX_HITS = 500;
 
-const foldDiacritics = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+/* As the shelf search folds it (library.searchFold): accents and case off, Hangul whole,
+ * the invisible dropped. A chapter is folded with a map back to its text, so a match is
+ * shown and gone to where it is (searchFoldMap). */
+const foldDiacritics = (s) => library.searchFold(s);
 
 /** Whether the search screen is searching a book or the shelf. */
 let findInBook = false;
@@ -1049,21 +1052,24 @@ async function runFind(query, onGoToMatch) {
     // Only the words are wanted here; sanitising every chapter to throw the
     // markup away again cost about a second a keystroke on a long book.
     const text = chapterPlainText(chapter);
-    const folded = foldDiacritics(text);
+    const { folded, at: origin } = library.searchFoldMap(text);
     const hits = [];
     let from = 0;
     while (matches.length < MAX_HITS) {
-      const at = folded.indexOf(needle, from);
-      if (at === -1) break;
+      const found = folded.indexOf(needle, from);
+      if (found === -1) break;
+      // Where it is in the chapter's own text, not in its folded copy.
+      const at = origin ? origin[found] : found;
+      const end = origin ? (origin[found + needle.length] ?? text.length) : found + needle.length;
       const hit = {
         chapter: chapter.index,
         chapterTitle: chapter.title,
         anchor: at,
-        snippet: snippetAt(text, at, query.trim().length),
+        snippet: snippetAt(text, at, Math.max(1, end - at)),
       };
       hits.push(hit);
       matches.push(hit);
-      from = at + needle.length;
+      from = found + needle.length;
     }
     if (hits.length) grouped.push({ chapter, hits });
   }
