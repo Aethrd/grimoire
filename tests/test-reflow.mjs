@@ -1063,4 +1063,86 @@ await t('endless scroll keeps chapters read past as their room: filled again whe
   assert.match(css, /\.page-flow \.chapter\.chapter-hollow \{[^}]*contain: strict;[^}]*visibility: hidden;/);
 });
 
+await (async () => {
+  /* Editing the text as it is read: kept in the book, so the export has it. */
+  const store = await import(new URL('../app/src/main/assets/www/js/store.js', import.meta.url).href);
+  const parse = await import(new URL('../app/src/main/assets/www/js/parse.js', import.meta.url).href);
+  const reader = await import(
+    `${new URL('../app/src/main/assets/www/js/reader.js', import.meta.url).href}?edit`);
+
+  const original = '<p>Elnor raised her <i>white</i> sword and   faced the qi giant.</p><p>Second line, untouched.</p><p>A stray line from the site.</p><p>Katya watched.</p>';
+  const id = await store.add('books', { title: 'Edited', fingerprint: 'ed', addedAt: 1, words: 21 });
+  await store.put('chapters', { bookId: id, index: 0, title: 'One', words: 21, html: original });
+  reader.init({ onChange() {} });
+  await reader.open(id);
+
+  const select = (paragraphIndex, from, to) => {
+    const node = document.querySelectorAll('#page-flow p')[paragraphIndex].firstChild;
+    const range = document.createRange();
+    range.setStart(node, from);
+    range.setEnd(node, to);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+  };
+
+  await t('a paragraph is edited where it is: only what changed, its italics kept, saved in the book', async () => {
+    // A mark on the last paragraph, to see it move with its words.
+    select(3, 0, 5);
+    await reader.addMark(reader.selectionRange(), 'highlight', 'yellow', null);
+    const markBefore = (await store.byIndex('marks', 'bookId', id)).find((m) => m.kind === 'highlight');
+    assert.equal(markBefore.text, 'Katya');
+
+    select(0, 0, 5);
+    const target = reader.paragraphForEdit();
+    assert.equal(target.text, 'Elnor raised her white sword and faced the qi giant.');
+    const result = await reader.saveParagraphEdit(target, 'Noel raised her white sword and faced the energy giant.');
+    assert.deepEqual(result, { changed: true, removed: false });
+
+    const stored = await store.get('chapters', [id, 0]);
+    assert.match(stored.html, /^<p>Noel raised her <i>white<\/i> sword and\s+faced the energy giant\.<\/p>/);
+    assert.equal(stored.unedited, original);
+    assert.ok(stored.editedAt > 0);
+    // What the export reads is the edited chapter.
+    assert.match(parse.chapterHtml(stored), /Noel raised/);
+    assert.doesNotMatch(parse.chapterHtml(stored), /Elnor|\bqi\b/);
+    // And the page shows it.
+    assert.match(document.querySelector('#page-flow p').textContent, /^Noel raised her white sword/);
+    assert.equal(document.querySelector('#page-flow p i').textContent, 'white');
+    // The mark after it moved with its words.
+    const mark = (await store.byIndex('marks', 'bookId', id)).find((m) => m.kind === 'highlight');
+    const text = [...document.querySelectorAll('#page-flow p')].map((p) => p.textContent).join('');
+    assert.equal(text.slice(mark.anchor, mark.end), 'Katya');
+    assert.equal(document.querySelector('#page-flow mark.hl').textContent, 'Katya');
+  });
+
+  await t('emptied, a paragraph goes; unchanged, nothing is written', async () => {
+    select(2, 0, 7);
+    const stray = reader.paragraphForEdit();
+    assert.equal(stray.text, 'A stray line from the site.');
+    assert.deepEqual(await reader.saveParagraphEdit(stray, '   '), { changed: true, removed: true });
+    assert.equal(document.querySelectorAll('#page-flow p').length, 3);
+    assert.doesNotMatch((await store.get('chapters', [id, 0])).html, /stray line/);
+
+    select(1, 0, 6);
+    const same = reader.paragraphForEdit();
+    const before = (await store.get('chapters', [id, 0])).editedAt;
+    assert.deepEqual(await reader.saveParagraphEdit(same, 'Second line,   untouched. '), { changed: false });
+    assert.equal((await store.get('chapters', [id, 0])).editedAt, before);
+  });
+
+  await t('a chapter\u2019s edits can all be undone, and a translation on the page is not edited', async () => {
+    assert.equal(reader.chapterEdited(0), true);
+    assert.equal(await reader.undoChapterEdits(0), true);
+    const stored = await store.get('chapters', [id, 0]);
+    assert.equal(stored.html, original);
+    assert.equal(stored.unedited, undefined);
+    assert.equal(reader.chapterEdited(0), false);
+    assert.match(document.querySelector('#page-flow p').textContent, /^Elnor/);
+    reader.state.translated = reader.state.chapterIndex;
+    select(0, 0, 5);
+    assert.deepEqual(reader.paragraphForEdit(), { translated: true });
+    reader.state.translated = null;
+  });
+})();
+
 console.log(`\n${pass} assertions passed`);

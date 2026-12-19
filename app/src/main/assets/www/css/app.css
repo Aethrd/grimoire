@@ -3145,3 +3145,11 @@ details.auto-backup[open] > summary { margin-bottom: 6px; }
 .site-card .site-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 10px; }
 .site-card.usual { border-style: dashed; }
 .queue-sites { font-size: 12px; min-height: 36px; padding: 0 12px; }
+
+/* ── editing a paragraph as it is read ─────────────────────────────────── */
+.edit-sheet .edit-text { width: 100%; min-height: 160px; max-height: 50vh; resize: vertical; padding: 12px;
+  border-radius: var(--radius-md); border: 1px solid var(--divider); background: var(--surface); color: inherit;
+  font: inherit; font-size: 16px; line-height: 1.5; box-sizing: border-box; }
+.edit-sheet .edit-note { font-size: 12px; margin: 8px 2px 0; }
+.edit-sheet .sheet-actions { flex-wrap: wrap; gap: 8px; }
+#edit-undo { margin-right: auto; }

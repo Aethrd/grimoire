@@ -1273,8 +1273,24 @@
   <textarea class="annotate-note" id="annotate-text" rows="2" placeholder="Note" hidden></textarea>
   <div class="annotate-actions">
     <button class="btn ghost" id="annotate-remove" hidden>Remove</button>
+    <button class="btn ghost" id="annotate-edit" title="Change this paragraph's text, in the book itself">Edit</button>
     <button class="btn ghost" id="annotate-note">Note</button>
     <button class="btn primary" id="annotate-save">Mark</button>
+  </div>
+</div>
+
+<!-- A paragraph's text changed as it is read: kept in the book, so its
+     export, search and backup have it as corrected. -->
+<div class="sheet-scrim" id="edit-sheet" hidden>
+  <div class="sheet edit-sheet">
+    <p class="eyebrow">Edit paragraph</p>
+    <textarea class="edit-text" id="edit-text" rows="8" autocapitalize="sentences" spellcheck="true"></textarea>
+    <p class="muted edit-note" id="edit-note">Saved in the book itself: the exported book has it too. Empty it to remove the paragraph.</p>
+    <div class="sheet-actions" style="border:0;background:none;padding:10px 0 0">
+      <button class="btn ghost" id="edit-undo" hidden>Undo chapter's edits</button>
+      <button class="btn ghost" id="edit-cancel">Cancel</button>
+      <button class="btn primary" id="edit-save">Save</button>
+    </div>
   </div>
 </div>
 

@@ -3348,6 +3348,262 @@ async function storeMark({ chapterIndex, anchor, end, text }, style, colour, not
   return mark;
 }
 
+/* ── editing the text as it is read ───────────────────────────────────────
+ *
+ * A paragraph chosen on the page (its text selected) is changed where it is,
+ * and the change is the book's: kept in the chapter itself, so the book read
+ * afterwards, searched, exported or backed up is the book as corrected. A
+ * mistranslated name, a stray line from the site, a typo -- fixed on the spot
+ * rather than noted for later.
+ *
+ * Only what was changed is changed: the text in common at the start and the
+ * end is left in place, so italics, bold or a link elsewhere in the paragraph
+ * stay as they were. The chapter as it was before its first edit is kept
+ * beside it (`unedited`), so its edits can all be undone. Marks and bookmarks
+ * after the change move with their words; the place being read stays put.
+ */
+const EDIT_BLOCKS = 'p, h1, h2, h3, h4, h5, h6, li, pre, dd, dt, figcaption, td, th, blockquote, div';
+const shownText = (node) => String(node.textContent || '').replace(/\s+/g, ' ').trim();
+
+/** The paragraph the selection begins in, to edit: what it says, and how to find it again. */
+export function paragraphForEdit() {
+  // A translation on the page is not the book's text: the book is what is edited.
+  if (state.translated === state.chapterIndex) return { translated: true };
+  const selection = window.getSelection?.();
+  if (!selection?.rangeCount) return null;
+  const range = selection.getRangeAt(0);
+  const section = sectionFor(state.chapterIndex);
+  if (!section || !section.contains(range.startContainer)) return null;
+  const from = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+  const block = from?.closest(EDIT_BLOCKS);
+  if (!block || !section.contains(block) || block === section) return null;
+  // Not a paragraph holding others: the innermost with words of its own.
+  const text = shownText(block);
+  if (!text) return null;
+  const blocks = [...section.querySelectorAll(EDIT_BLOCKS)];
+  return { chapterIndex: state.chapterIndex, index: blocks.indexOf(block), text };
+}
+
+/* Each character of a block's text as shown (spaces run together, ends
+ * trimmed) and where it is in the block's text nodes -- so an edit made to
+ * what was shown lands in the markup. */
+function shownPoints(block) {
+  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  const starts = [];   // shown character i begins at { node, offset }
+  const ends = [];     // ... and ends there
+  let shown = '';
+  let pendingSpace = null;
+  for (let node; (node = walker.nextNode());) {
+    const value = node.nodeValue;
+    for (let i = 0; i < value.length; i += 1) {
+      if (/\s/.test(value[i])) {
+        if (shown && !pendingSpace) pendingSpace = { node, offset: i };
+        continue;
+      }
+      if (pendingSpace) {
+        starts.push(pendingSpace);
+        ends.push({ node: pendingSpace.node, offset: pendingSpace.offset + 1 });
+        shown += ' ';
+        pendingSpace = null;
+      }
+      starts.push({ node, offset: i });
+      ends.push({ node, offset: i + 1 });
+      shown += value[i];
+    }
+  }
+  return { shown, starts, ends };
+}
+
+/* What changed between two texts, word by word: [{ from, to, insert }], places
+ * in the first. Words, spaces and each mark of punctuation are the pieces; the
+ * longest run of pieces the two share is kept, the rest replaced. A paragraph
+ * too long to compare piece by piece is taken as one change between what the
+ * two share at either end. */
+const PIECES = /\s+|[\p{L}\p{N}\p{M}]+|[\s\S]/gu;
+function wordChanges(before, after) {
+  const a = before.match(PIECES) || [];
+  const b = after.match(PIECES) || [];
+  if (a.length * b.length > 400000) {
+    let head = 0;
+    while (head < before.length && head < after.length && before[head] === after[head]) head += 1;
+    let tail = 0;
+    while (tail < before.length - head && tail < after.length - head
+      && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail += 1;
+    return [{ from: head, to: before.length - tail, insert: after.slice(head, after.length - tail) }];
+  }
+  // Longest common run of pieces, from the end.
+  const n = a.length;
+  const m = b.length;
+  const table = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      table[i][j] = a[i] === b[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
+    }
+  }
+  const ops = [];
+  let i = 0;
+  let j = 0;
+  let at = 0;          // place in `before` of piece i
+  let open = null;
+  const close = () => { if (open) { ops.push(open); open = null; } };
+  while (i < n || j < m) {
+    if (i < n && j < m && a[i] === b[j]) {
+      close();
+      at += a[i].length; i += 1; j += 1;
+    } else if (j < m && (i >= n || table[i][j + 1] >= table[i + 1][j])) {
+      if (!open) open = { from: at, to: at, insert: '' };
+      open.insert += b[j]; j += 1;
+    } else {
+      if (!open) open = { from: at, to: at, insert: '' };
+      at += a[i].length; open.to = at; i += 1;
+    }
+  }
+  close();
+  return ops;
+}
+
+/** Where a text node's character is in the chapter's text, as marks count it. */
+function chapterOffset(root, node, offset) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let total = 0;
+  for (let at; (at = walker.nextNode());) {
+    if (at === node) return total + offset;
+    total += at.nodeValue.length;
+  }
+  return total;
+}
+
+/**
+ * Change one paragraph to `text`. Returns what happened -- { changed, removed }
+ * -- or null if the paragraph could not be found again (the chapter changed).
+ */
+export async function saveParagraphEdit(target, text) {
+  const chapter = state.chapters.find((c) => c.index === target.chapterIndex);
+  if (!chapter || !state.book) return null;
+  const html = chapterHtml(chapter);
+  const root = document.createElement('div');
+  root.innerHTML = html;
+  const blocks = [...root.querySelectorAll(EDIT_BLOCKS)];
+  // The same paragraph: at the same place, saying the same; or the nearest one saying it.
+  let block = blocks[target.index];
+  if (!block || shownText(block) !== target.text) {
+    const same = blocks.map((b, i) => [b, i]).filter(([b]) => shownText(b) === target.text);
+    same.sort((a, b) => Math.abs(a[1] - target.index) - Math.abs(b[1] - target.index));
+    block = same[0]?.[0];
+  }
+  if (!block) return null;
+
+  const after = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const { shown, starts, ends } = shownPoints(block);
+  if (after === shown) return { changed: false };
+
+  // Each place found before anything moves: [where in the chapter it starts, ends, by how much it grows].
+  const changes = [];
+  let removed = false;
+  if (!after) {
+    // Emptied: the paragraph goes.
+    const first = document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode();
+    const start = first ? chapterOffset(root, first, 0) : chapterOffset(root, block, 0);
+    const length = (block.textContent || '').length;
+    changes.push([start, start + length, -length]);
+    block.remove();
+    removed = true;
+  } else {
+    /* Word by word: each run of words changed is replaced on its own, so what lies
+     * between two changes -- an italic word, a link -- is never touched. */
+    const ops = wordChanges(shown, after);
+    const ranges = ops.map(({ from, to, insert }) => {
+      const range = document.createRange();
+      if (from < shown.length) range.setStart(starts[from].node, starts[from].offset);
+      else range.setStart(ends[shown.length - 1].node, ends[shown.length - 1].offset);
+      if (to > from) range.setEnd(ends[to - 1].node, ends[to - 1].offset);
+      else range.setEnd(range.startContainer, range.startOffset);
+      const start = chapterOffset(root, range.startContainer, range.startOffset);
+      const end = chapterOffset(root, range.endContainer, range.endOffset);
+      changes.push([start, end, insert.length - (end - start)]);
+      return { range, insert };
+    });
+    // From the last to the first: a change never moves the places of those before it.
+    for (let i = ranges.length - 1; i >= 0; i -= 1) {
+      const { range, insert } = ranges[i];
+      range.deleteContents();
+      if (insert) range.insertNode(document.createTextNode(insert));
+    }
+    block.normalize();
+  }
+
+  const edited = root.innerHTML;
+  const words = countBodyWords(bodyText(edited));
+  const stored = await store.get('chapters', [state.book.id, chapter.index]);
+  if (!stored) return null;
+  const record = {
+    ...stored,
+    html: edited,
+    source: undefined,
+    words,
+    // The chapter before its first edit, to undo them all.
+    unedited: stored.unedited ?? html,
+    editedAt: Date.now(),
+  };
+  await store.put('chapters', record);
+  Object.assign(chapter, { html: edited, source: undefined, words, unedited: record.unedited, editedAt: record.editedAt });
+
+  // The book's words, and that it has been edited (export and the shelf can say so).
+  const book = await store.get('books', state.book.id);
+  if (book) {
+    const wordsBefore = stored.words || 0;
+    await store.put('books', { ...book, words: Math.max(0, (book.words || 0) + words - wordsBefore), editedAt: record.editedAt });
+  }
+
+  for (let i = changes.length - 1; i >= 0; i -= 1) {
+    const [start, end, delta] = changes[i];
+    await shiftMarks(chapter.index, start, end, delta);
+    if (state.anchor > end) state.anchor = Math.max(start, state.anchor + delta);
+  }
+  await reloadMarks();
+  repaintChapter();
+  return { changed: true, removed };
+}
+
+/* Marks and bookmarks after an edit moved with their words: past it, by what it
+ * added or took away; one it cut into, to its edge. */
+async function shiftMarks(chapterIndex, start, end, delta) {
+  if (!delta && start === end) return;
+  const marks = (await store.byIndex('marks', 'bookId', state.book.id)).filter((m) => m.chapterIndex === chapterIndex);
+  for (const mark of marks) {
+    const was = { anchor: mark.anchor, end: mark.end };
+    const move = (at) => (at >= end ? at + delta : at > start ? start : at);
+    if (typeof mark.anchor === 'number') mark.anchor = move(mark.anchor);
+    if (typeof mark.end === 'number') mark.end = Math.max(mark.anchor + 1, move(mark.end));
+    if (mark.anchor !== was.anchor || mark.end !== was.end) await store.put('marks', mark);
+  }
+}
+
+/** Whether a chapter has been edited (and can be put back as it came). */
+export function chapterEdited(index = state.chapterIndex) {
+  return state.chapters.find((c) => c.index === index)?.unedited != null;
+}
+
+/** A chapter's edits, all undone: back as it came, its marks with it where they still fit. */
+export async function undoChapterEdits(index = state.chapterIndex) {
+  const chapter = state.chapters.find((c) => c.index === index);
+  if (!chapter?.unedited || !state.book) return false;
+  const stored = await store.get('chapters', [state.book.id, index]);
+  if (!stored) return false;
+  const html = stored.unedited ?? chapter.unedited;
+  const words = countBodyWords(bodyText(html));
+  const { unedited, editedAt, ...rest } = stored;
+  await store.put('chapters', { ...rest, html, source: undefined, words });
+  Object.assign(chapter, { html, source: undefined, words });
+  delete chapter.unedited;
+  delete chapter.editedAt;
+  const book = await store.get('books', state.book.id);
+  if (book) await store.put('books', { ...book, words: Math.max(0, (book.words || 0) + words - (stored.words || 0)) });
+  await reloadMarks();
+  repaintChapter();
+  return true;
+}
+
 /** A few words from around an offset, to say what a pin is a pin of. */
 export function excerptAt(anchor, length = 60) {
   const section = sectionFor(state.chapterIndex);

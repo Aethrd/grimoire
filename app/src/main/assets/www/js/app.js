@@ -4791,6 +4791,43 @@ async function wireAnnotations() {
 
   el('annotate-save').onclick = () => save(noteField.value.trim() || null);
 
+  /* Edit: the paragraph the selection is in, changed in the book itself (reader.
+   * saveParagraphEdit) -- so the export, a search and a backup all have it as fixed. */
+  let editing = null;
+  el('annotate-edit').onclick = () => {
+    const target = reader.paragraphForEdit();
+    if (target?.translated) { toast('This is a translation on the page. Turn the translation off to edit the book’s own text.', 5000); return; }
+    if (!target) { toast('Select some words in the paragraph to edit.', 3000); return; }
+    editing = target;
+    window.getSelection?.().removeAllRanges();
+    hideAnnotateBar();
+    el('edit-text').value = target.text;
+    el('edit-undo').hidden = !reader.chapterEdited(target.chapterIndex);
+    el('edit-sheet').hidden = false;
+    setTimeout(() => el('edit-text').focus(), 50);
+  };
+  el('edit-cancel').onclick = () => { el('edit-sheet').hidden = true; editing = null; };
+  el('edit-save').onclick = async () => {
+    if (!editing) return;
+    const target = editing;
+    const result = await reader.saveParagraphEdit(target, el('edit-text').value).catch((error) => {
+      console.warn('edit failed', error);
+      return null;
+    });
+    el('edit-sheet').hidden = true;
+    editing = null;
+    if (!result) { toast('That paragraph could not be found again. Nothing was changed.', 4000, { kind: 'failed' }); return; }
+    if (!result.changed) return;
+    toast(result.removed ? 'Paragraph removed — saved in the book' : 'Edit saved in the book', 2600, { kind: 'done' });
+  };
+  el('edit-undo').onclick = async () => {
+    const index = editing?.chapterIndex;
+    el('edit-sheet').hidden = true;
+    editing = null;
+    if (index == null) return;
+    if (await reader.undoChapterEdits(index)) toast('This chapter is back as it came', 3000, { kind: 'done' });
+  };
+
   // The field appears in place rather than as a dialog: a note is written
   // while looking at the sentence it is about.
   el('annotate-note').onclick = () => {
@@ -14181,6 +14218,7 @@ window.Grimoire = {
     if (!el('redact-pick').hidden) { closeRedactPick(); return true; }
     if (!el('remove-look').hidden) { closeRemoveLook(); return true; }
     if (!el('remove-confirm').hidden) { el('remove-confirm').hidden = true; return true; }
+    if (!el('edit-sheet').hidden) { el('edit-cancel').click(); return true; }
     if (closeCopyMenu()) return true;
     // Picking for Build is a mode, and back leaves it -- to the build.
     if (buildPicks) { endPicking(); show('workshop'); return true; }
