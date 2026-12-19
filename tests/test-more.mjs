@@ -374,6 +374,37 @@ await t('Korean: found whatever its spacing, with invisible characters, decompos
   assert.equal(library.searchFold('Café  Noël'), 'cafe noel');
 });
 
+await t('Japanese and Chinese: the same words however a source wrote them', async () => {
+  const library = await import(new URL('../app/src/main/assets/www/js/library.js', import.meta.url).href);
+  const f = library.searchFold;
+  // Half-width katakana, a voicing mark written apart, full-width letters and digits.
+  assert.equal(f('ﾃﾝｾｲｼﾀﾗ'), f('テンセイシタラ'));
+  assert.equal(f('か\u3099'), f('が'));
+  assert.equal(f('ＲＥ：ゼロ１'), f('re:ゼロ1'));
+  // Traditional is Simplified, character for character.
+  assert.equal(f('發現國王的劍'), f('发现国王的剑'));
+  assert.equal(f('發現國王的劍').length, '發現國王的劍'.length);
+  // No space between CJK characters counts; one between Latin words still does.
+  assert.equal(f('転生したら スライム だった件'), f('転生したらスライムだった件'));
+  assert.equal(f('天下 第一'), f('天下第一'));
+  assert.notEqual(f('salt almanac'), f('saltalmanac'));
+  const books = [
+    { title: '転生したらスライムだった件', author: '伏瀬' },
+    { title: '天下第一人的青梅竹馬', author: '某人' },
+  ];
+  const titles = (query) => library.findBooks(books, query).map((b) => b.title);
+  assert.deepEqual(titles('ﾃﾝｾｲ'), []);   // the title writes 転生 in kanji: its reading in kana is not the same word
+  assert.deepEqual(titles('スライム'), ['転生したらスライムだった件']);
+  assert.deepEqual(titles('ｽﾗｲﾑ'), ['転生したらスライムだった件']);
+  assert.deepEqual(titles('転生したら スライム'), ['転生したらスライムだった件']);
+  assert.deepEqual(titles('天下第一人的青梅竹马'), ['天下第一人的青梅竹馬']);
+  assert.deepEqual(titles('青梅竹馬'), ['天下第一人的青梅竹馬']);
+  // A word of the author and one of the title, both Chinese, still two words.
+  assert.deepEqual(titles('某人 竹马'), ['天下第一人的青梅竹馬']);
+  // The table ships its license.
+  assert.ok(fs.existsSync(new URL('../app/src/main/assets/licenses/opencc-data-APACHE-2.0.txt', import.meta.url)));
+});
+
 await t('a match in a chapter is placed where it is in the text, Korean and invisible characters and all', async () => {
   const library = await import(new URL('../app/src/main/assets/www/js/library.js', import.meta.url).href);
   const text = '그는\u200B 말했다.  “천하제일인의\u00A0소꿉친구라니?” 그리고 Café 앞에서.';
@@ -390,10 +421,17 @@ await t('a match in a chapter is placed where it is in the text, Korean and invi
   assert.equal(place('cafe'), 'Café');
   assert.equal(place('말했다. “'), '말했다.  “');
   // Plain text lines up one for one: no map built.
-  assert.equal(library.searchFoldMap('천하제일인의 소꿉친구').at, null);
+  assert.equal(library.searchFoldMap('天下第一人的青梅竹马').at, null);
+  assert.equal(library.searchFoldMap('the salt almanac').at, null);
+  // Spaced Korean is mapped, and found spaced either way.
+  const spaced = '그녀는 천하제일인의 소꿉 친구였다.';
+  const map = library.searchFoldMap(spaced);
+  const found = map.folded.indexOf(library.searchFold('소꿉친구'));
+  assert.equal(spaced.slice(map.at[found], map.at[found + 4]), '소꿉 친구');
+  assert.equal(map.folded, library.searchFold(spaced));
   // And the in-book search uses the map for the jump and the snippet.
   const screens = fs.readFileSync(new URL('../app/src/main/assets/www/js/screens.js', import.meta.url), 'utf8');
-  assert.match(screens, /const \{ folded, at: origin \} = library\.searchFoldMap\(text\);/);
+  assert.match(screens, /foldedChapters\.set\(chapter, kept = \{ text, \.\.\.library\.searchFoldMap\(text\) \}\);\s+const \{ folded, at: origin \} = kept;/);
   assert.match(screens, /anchor: at,\s+snippet: snippetAt\(text, at, Math\.max\(1, end - at\)\)/);
 });
 

@@ -627,6 +627,8 @@ const MAX_HITS = 500;
  * the invisible dropped. A chapter is folded with a map back to its text, so a match is
  * shown and gone to where it is (searchFoldMap). */
 const foldDiacritics = (s) => library.searchFold(s);
+/** Each chapter's text as the in-book search compares it, kept while the chapter is. */
+const foldedChapters = new WeakMap();
 
 /** Whether the search screen is searching a book or the shelf. */
 let findInBook = false;
@@ -1052,7 +1054,10 @@ async function runFind(query, onGoToMatch) {
     // Only the words are wanted here; sanitising every chapter to throw the
     // markup away again cost about a second a keystroke on a long book.
     const text = chapterPlainText(chapter);
-    const { folded, at: origin } = library.searchFoldMap(text);
+    // Folded once a chapter, not once a keystroke (a long Korean book takes a moment to map).
+    let kept = foldedChapters.get(chapter);
+    if (!kept || kept.text !== text) foldedChapters.set(chapter, kept = { text, ...library.searchFoldMap(text) });
+    const { folded, at: origin } = kept;
     const hits = [];
     let from = 0;
     while (matches.length < MAX_HITS) {

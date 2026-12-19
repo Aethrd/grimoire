@@ -1,5 +1,6 @@
 /* Library: import, shelf, sort and group. */
 
+import { TRADITIONAL, SIMPLIFIED } from './hanzi.js';
 import * as store from './store.js';
 import { urlCache } from './blobs.js';
 import {
@@ -2684,50 +2685,111 @@ const FIELDS = [
 /* ── what a search compares ───────────────────────────────────────────────
  *
  * Text as a search sees it: accents off (é is e), case off, every run of
- * spaces one space -- and, for Korean, Hangul kept whole. It was decomposed
- * to its letters (NFKD) and left so: a match was found, but a syllable was
- * then two or three characters, so the place found in a chapter was not the
- * place in its text (the snippet and the jump landed off), and 소 matched
- * inside 속. Now composed again after the accents come off.
+ * spaces one space -- and for Korean, Japanese and Chinese, the same words
+ * however a source happened to write them:
  *
- * And what cannot be seen is dropped: zero-width spaces and joiners, the
- * byte-order mark, soft hyphens, direction marks, Hangul fillers. Text copied
- * from a web page often carries one -- the same words twice that the phone's
- * clipboard keeps as two -- and a search for it found nothing.
+ *  - Hangul kept whole. It was decomposed to its letters (NFKD) and left so:
+ *    a match was found, but a syllable was then two or three characters, so
+ *    the place found in a chapter was not its place in the text (the snippet
+ *    and the jump landed off), and 소 matched inside 속. Decomposed Hangul in
+ *    a file is composed, the same.
+ *  - Japanese half-width katakana as full (ｶﾀｶﾅ is カタカナ), a voicing mark
+ *    written apart joined to its kana (か + ゛ is が), full-width letters and
+ *    digits as plain ones (ＡＢＣ１ is abc1) -- compatibility composition (NFKC).
+ *  - Chinese Traditional as Simplified, character for character (發 is 发,
+ *    國 is 国; hanzi.js, from OpenCC): a book in either finds the same words.
+ *  - No space between two CJK characters: Korean is spaced as each source
+ *    likes (천하제일인의 소꿉친구 / 천하제일인의소꿉친구), and Chinese and
+ *    Japanese have none, but a title or a pasted line sometimes does.
+ *  - What cannot be seen dropped: zero-width spaces and joiners, the
+ *    byte-order mark, soft hyphens, direction marks, Hangul fillers. Text
+ *    copied from a web page often carries one -- the same words twice that
+ *    the phone's clipboard keeps as two -- and a search for it found nothing.
  */
 const INVISIBLE = /[\p{Cf}\u115F\u1160\u3164\uFFA0]/gu;
-export const searchFold = (text) => String(text ?? '')
+const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3005\u3006\u30FC]/u;
+const BETWEEN_CJK = /(?<=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3005\u3006\u30FC]) (?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3005\u3006\u30FC])/gu;
+
+let simpler = null;   // Traditional character -> Simplified, built at the first search
+function simplify(text) {
+  if (!/[\u3400-\u9FFF\uF900-\uFAFF]/.test(text)) return text;
+  if (!simpler) {
+    simpler = new Map();
+    for (let i = 0; i < TRADITIONAL.length; i += 1) simpler.set(TRADITIONAL[i], SIMPLIFIED[i]);
+  }
+  let out = '';
+  for (const ch of text) out += simpler.get(ch) || ch;
+  return out;
+}
+
+/** Everything but the spaces between CJK characters. */
+const foldPart = (text) => simplify(String(text ?? '')
   .normalize('NFKD')
   .replace(/[\u0300-\u036f]/g, '')
   .normalize('NFKC')
   .replace(INVISIBLE, '')
   .replace(/\s+/g, ' ')
-  .toLowerCase();
+  .toLowerCase());
+
+export const searchFold = (text) => foldPart(text).replace(BETWEEN_CJK, '');
+
+/* One character -- or a letter with the marks and jamo written after it, which
+ * fold into one -- at a time. */
+const PIECE = /[\u1100-\u115F]+[\u1160-\u11A7]*[\u11A8-\u11FF]*\p{M}*|[\s\S][\p{M}\u3099\u309A]*/gu;
+
+/** One piece, folded: the common cases at once, the rest the long way. */
+function foldPiece(piece) {
+  if (piece.length === 1) {
+    const c = piece.charCodeAt(0);
+    if (c >= 0xAC00 && c <= 0xD7A3) return piece;                          // Hangul syllable
+    if (c >= 0x3041 && c <= 0x3096) return piece;                          // hiragana
+    if (c >= 0x30A1 && c <= 0x30FA) return piece;                          // katakana
+    if (c >= 0x4E00 && c <= 0x9FFF) return simplify(piece);                // CJK ideograph
+    if (c < 0x80) return /\s/.test(piece) ? ' ' : piece.toLowerCase();
+  }
+  return foldPart(piece);
+}
 
 /**
  * A text folded for searching, with where each folded character came from:
  * `at[i]` is the place in the text of folded character i (`at[folded.length]`
- * the text's end). `at` is null when the two line up one for one -- nearly
- * always, so a book searched every keystroke pays nothing for this.
+ * the text's end). `at` is null when the two line up one for one -- most
+ * Chinese and Japanese text, and English, so a book searched every keystroke
+ * pays nothing for this; Korean, spaced, is mapped a character at a time.
  */
 export function searchFoldMap(text) {
   const plain = String(text ?? '');
   const folded = searchFold(plain);
   if (folded.length === plain.length) return { folded, at: null };
-  const pieces = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
-    ? Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(plain), (x) => [x.segment, x.index])
-    : Array.from(plain.matchAll(/[\s\S]/gu), (m) => [m[0], m.index]);
   const at = [];
-  let out = '';
-  for (const [piece, index] of pieces) {
-    const part = searchFold(piece);
-    if (part === ' ' && out.endsWith(' ')) continue;
-    for (let k = 0; k < part.length; k += 1) at.push(index);
-    out += part;
+  const parts = [];        // joined once at the end: reading back a string built a piece at a time is slow
+  let lastCjk = false;     // whether the last character kept was CJK
+  let space = -1;          // where a space is waiting: kept, unless it falls between two CJK characters
+  for (const match of plain.matchAll(PIECE)) {
+    const part = foldPiece(match[0]);
+    if (!part) continue;
+    if (part === ' ') {
+      if (space < 0 && parts.length) space = match.index;
+      continue;
+    }
+    if (space >= 0) {
+      if (!(lastCjk && CJK_CHAR.test(part[0]))) {
+        parts.push(' ');
+        at.push(space);
+      }
+      space = -1;
+    }
+    for (let k = 0; k < part.length; k += 1) at.push(match.index);
+    parts.push(part);
+    lastCjk = CJK_CHAR.test(part[part.length - 1]);
   }
+  if (space >= 0) { parts.push(' '); at.push(space); }
   at.push(plain.length);
-  return { folded: out, at };
+  return { folded: parts.join(''), at };
 }
+
+/** The words typed, each folded: split where they were spaced, before the spaces between CJK go. */
+const wordsOf = (query) => String(query ?? '').split(/[\s\u3000]+/).map(searchFold).filter(Boolean);
 
 /** Without its spaces: Korean is spaced as each source likes (천하제일인의 소꿉친구, 천하제일인의소꿉친구). */
 const unspaced = (text) => text.replace(/ /g, '');
@@ -2826,7 +2888,7 @@ export function titleTyped(book, query, share = TITLE_SHARE) {
 
 /** Which field a book matched on, so a result can say why it is there. */
 export function matchedOn(book, query, only) {
-  const words = fold(query).split(/\s+/).filter(Boolean);
+  const words = wordsOf(query);
   const fields = fieldsOf(book);
   const wanted = only ? FIELDS.filter(([name]) => only.includes(name)) : FIELDS;
 
@@ -2843,7 +2905,7 @@ export function matchedOn(book, query, only) {
  * @param only  field names to search, or null for all of them
  */
 export function findBooks(books, query, only = null) {
-  const words = fold(query).split(/\s+/).filter(Boolean);
+  const words = wordsOf(query);
   if (!words.length) return [];
 
   return books
