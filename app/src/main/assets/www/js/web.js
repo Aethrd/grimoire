@@ -201,6 +201,14 @@ async function downloadAs(url, options = {}) {
   const ocr = host && !options.list ? ocrMode(host) : null;
   // A picture book's episode: in the browser, always, walked through for its pictures.
   if (options.pictureBook && !options.list) return fetchNative('render', url, options);
+  /* ArchiveDB's reader: in the browser, always -- a chapter is its row tapped there
+   * (archiveDbStep). Asked for at the reader's own address; handed back at the one
+   * asked for, row and all, so the chapter stays known by it. */
+  if (archiveDbBook(url)) {
+    const row = archiveDbRow(url);
+    const page = await fetchNative('render', archiveDbHome(url), { ...options, step: options.step || archiveDbStep(row || 0) });
+    return row ? { ...page, url } : page;
+  }
   // A site known to send its chapters without their words (inoveltranslation.com): in the browser from the first.
   if (!options.list && drawnInBrowser(url)) return fetchNative('render', url, options);
   if (ocr === 'always' || ocr === 'auto') return fetchNative('render', url, { ...options, ocr });
@@ -438,6 +446,118 @@ async function wetriedList(address, fetchPage, { maxPages, stopped, onPage }) {
     if (!fresh) break;   // a page with nothing new: the list has ended
   }
   return out;
+}
+
+/* ── ArchiveDB: chapters with no addresses, read as its reader reads them ──
+ *
+ * archivedb.novelpia.workers.dev reads a book at one address, /read/<book>, for
+ * every chapter: its Contents drawer is a list of rows (role="option"), no link
+ * in any of them, and a row tapped swaps that chapter into the same page -- the
+ * address never changes. The rows are not even in the page until the drawer is
+ * opened. Nothing had an address to list, and picking by hand learnt nothing
+ * (the address stayed the same).
+ *
+ * So here a chapter's address is the reader's own with the row's place in the
+ * list after it, /read/<book>#grimoire-row=<n> -- the fragment is never sent to
+ * the site. In the hidden browser (WebBridge.renderStep) the reader is opened as
+ * a reader opens it; then the page's own controls are used, as a reader uses
+ * them: "Open contents", and row <n> tapped (ARCHIVEDB_STEP); the chapter is
+ * taken once it is the one on show and has stopped growing. The list is the
+ * same: the reader opened, its drawer opened, its rows read. One page load for
+ * each, spaced by the reader's delay as every page is. This site only.
+ */
+const ARCHIVEDB_READ = /^https?:\/\/archivedb\.novelpia\.workers\.dev\/read\/([^/?#]+)/i;
+const ARCHIVEDB_ROW = /#grimoire-row=(\d+)$/;
+export const archiveDbBook = (url) => ARCHIVEDB_READ.exec(String(url || ''))?.[1] || null;
+/** The row a chapter's address names (1 the first), or null: the list itself. */
+export const archiveDbRow = (url) => {
+  if (!archiveDbBook(url)) return null;
+  const n = Number(ARCHIVEDB_ROW.exec(String(url))?.[1]);
+  return Number.isInteger(n) && n > 0 ? n : null;
+};
+/** The reader's own address: no row, nothing after the book. */
+const archiveDbHome = (url) => {
+  const book = archiveDbBook(url);
+  return book ? `${new URL(String(url)).origin}/read/${book}` : String(url);
+};
+
+/* Run in the hidden browser, again and again (every few hundred ms) until it says
+ * "done" or "fail:…": what it has done so far is kept on the page (__gStep).
+ * Opens the contents drawer if its rows are not there yet; then, for a chapter,
+ * taps its row -- unless that chapter is the one on show already -- and waits for
+ * that chapter's text to be there and the same twice running. For the list (row
+ * 0), waits for the rows to stop coming. Only "Open contents" and the one row are
+ * ever pressed. */
+export function archiveDbStep(row) {
+  const n = Math.max(0, Math.floor(Number(row) || 0));
+  return `(function(){try{var N=${n};`
+    + "var S=window.__gStep||(window.__gStep={opened:0,tapped:0,last:-1,same:0,rows:-1,rs:0});"
+    + "var L=document.querySelector('[role=\"listbox\"][aria-label=\"Chapter list\"]')||document.querySelector('[role=\"listbox\"]');"
+    + "var R=L?L.querySelectorAll('[role=\"option\"]'):[];"
+    // Pressed once, and again only if no rows have come in 3 s (a second press may close it).
+    + "if(!R.length){if(S.opened<3&&(!S.openedAt||Date.now()-S.openedAt>3000)){var o=document.querySelector('button[aria-label=\"Open contents\"]');"
+    + "if(!o){var B=document.querySelectorAll('button,[role=\"button\"]');for(var i=0;i<B.length;i++){"
+    + "if(/^\\s*(open\\s+)?(contents|table of contents|\\uBAA9\\uCC28)\\s*$/i.test((B[i].getAttribute('aria-label')||B[i].getAttribute('title')||B[i].textContent||''))){o=B[i];break;}}}"
+    + "if(o){S.opened++;S.openedAt=Date.now();o.click();}}return 'wait';}"
+    // The list: once its rows have stopped coming.
+    + "if(!N){if(R.length===S.last){S.same++;}else{S.last=R.length;S.same=0;}return S.same>=2?'done':'wait';}"
+    // Fewer rows than that, and no more coming: not a chapter this book has.
+    + "if(N>R.length){if(R.length===S.rows){S.rs++;}else{S.rows=R.length;S.rs=0;}return S.rs>=3?'fail:the reader lists '+R.length+' chapters, not '+N:'wait';}"
+    // The chapter on show: its article, which opens 'Chapter <n> of <all>'.
+    + "var A=null,X=document.querySelectorAll('article');"
+    + "for(var j=0;j<X.length;j++){if(new RegExp('^\\\\s*Chapter\\\\s+'+N+'\\\\s+of\\\\s+\\\\d+').test(X[j].textContent||'')){A=X[j];break;}}"
+    + "if(!A){if(!S.tapped){S.tapped=1;R[N-1].click();}return 'wait';}"
+    + "var len=(A.textContent||'').replace(/\\s+/g,'').length;"
+    + "if(len<60){S.last=-1;S.same=0;return 'wait';}"
+    + "if(len===S.last){S.same++;}else{S.last=len;S.same=0;}"
+    + "return S.same>=2?'done':'wait';"
+    + "}catch(e){return 'wait';}})()";
+}
+
+/** A row's name: its title, without its place in the list or its count of pictures. */
+function archiveDbName(row) {
+  for (const part of row.children) {
+    const said = `${part.getAttribute('aria-label') || ''} ${part.getAttribute('title') || ''}`;
+    if (/illustration/i.test(said)) continue;
+    const text = tidy(part.textContent);
+    if (text && !/^\d+$/.test(text)) return text;
+  }
+  return tidy(row.textContent).replace(/^\d+\s+/, '').replace(/\s+\d+$/, '');
+}
+
+/** The rows of the reader's contents, as { url, text }, in order; and the book's name. */
+export function archiveDbRows(html, pageUrl) {
+  const doc = parseHtml(html);
+  const home = archiveDbHome(pageUrl);
+  const list = doc.querySelector('[role="listbox"][aria-label="Chapter list"]') || doc.querySelector('[role="listbox"]');
+  const rows = [...(list?.querySelectorAll('[role="option"]') || [])].map((row, at) => ({
+    url: `${home}#grimoire-row=${at + 1}`, text: archiveDbName(row) || `Chapter ${at + 1}`,
+  }));
+  // "2화 · How to Live as…": the book after the chapter.
+  const title = tidy(String(doc.title || '').split(' · ').slice(1).join(' · '));
+  return { rows, title };
+}
+
+/** The chapter on show: its article, without the "Chapter 2 of 538 · ~7 min" line over it. */
+export function archiveDbStory(doc, url) {
+  const row = archiveDbRow(url);
+  if (!row) return null;
+  const opens = new RegExp(`^\\s*Chapter\\s+${row}\\s+of\\s+\\d+`);
+  const article = [...doc.querySelectorAll('article')].find((a) => opens.test(a.textContent || ''));
+  if (!article) return null;
+  const story = article.cloneNode(true);
+  for (const node of [...story.querySelectorAll('*')]) {
+    // (A copy, never in the page: "still in it" is whether the story still holds it.)
+    if (!story.contains(node) || node.children.length) continue;
+    if (/^Chapter\s+\d+\s+of\s+\d+/.test(tidy(node.textContent))) node.remove();
+  }
+  return story;
+}
+
+async function archiveDbList(address, fetchPage) {
+  const page = await fetchPage(archiveDbHome(address), { list: true, step: archiveDbStep(0) });
+  const got = archiveDbRows(decodePage(await bytesOf(page.blob), page.type), address);
+  return { links: got.rows.map((row) => ({ ...row, chrome: false, kind: null })), title: got.title, author: '', cover: '' };
 }
 
 /* ── pages built by script ────────────────────────────────────────────
@@ -768,7 +888,8 @@ export function pickSite(url) {
         try { answer = JSON.parse(payload || '{}'); } catch { /* nothing picked */ }
         const links = (Array.isArray(answer.links) ? answer.links : [])
           .filter((link) => /^https?:/i.test(String(link?.url || '')))
-          .map((link) => ({ url: String(link.url).replace(/#.*$/, ''), text: azureName(String(link.url), withoutWhen(tidy(String(link.text || '')))) }));
+          // Its fragment dropped -- but for a row's place (ArchiveDB): that is the chapter.
+          .map((link) => ({ url: String(link.url).replace(/#(?!grimoire-row=\d+$).*$/, ''), text: azureName(String(link.url), withoutWhen(tidy(String(link.text || '')))) }));
         // Every chapter the page listed, picked or not: what a pick left out is told by them.
         const listed = (Array.isArray(answer.listed) ? answer.listed : []).map((text) => withoutWhen(tidy(String(text || '')))).filter(Boolean);
         // The site's cover, as the page gives a link preview (WebBridge COVER): a web address or none.
@@ -827,7 +948,7 @@ export function scriptBuilt(html) {
   return tidy(body.textContent).length < 400 && body.querySelectorAll('a[href]').length < 8;
 }
 
-function fetchNative(method, url, { timeout = 90000, list = false, textOnly = false, press = null, ocr = null, pictureBook: book = false, referer = '', readWait = 0, form = null } = {}) {
+function fetchNative(method, url, { timeout = 90000, list = false, textOnly = false, press = null, ocr = null, pictureBook: book = false, referer = '', readWait = 0, form = null, step = null } = {}) {
   // A page that says to wait is waited on for up to three minutes, there; a
   // list whose "show more" is pressed, for as long as that takes (WebBridge);
   // a chapter read by OCR, three minutes more for the reading; a picture
@@ -897,7 +1018,13 @@ function fetchNative(method, url, { timeout = 90000, list = false, textOnly = fa
         // "@1500": left that long before it is looked at (the reader's wait before reading).
         + (readWait > 0 && !list ? `@${Math.round(readWait)}` : '');
       // "p": a picture book's episode, walked through for its pictures (see WebBridge PB_WALK).
-      if (method === 'render') window.GrimoireWeb.render(id, url, renderAsk(url, list) + reading, listing || (book ? 'p' : textOnly ? 't' : '0'));
+      /* With the page's own controls to press once it is there (ArchiveDB): "s" for its
+       * list -- never scrolled, a reader that adds the next chapter at the end would go
+       * on adding them -- else as a chapter. */
+      if (method === 'render' && step) {
+        if (typeof window.GrimoireWeb.renderStep !== 'function') throw new Error('this copy of the app cannot read this site’s chapters (update the app)');
+        window.GrimoireWeb.renderStep(id, url, renderAsk(url, list) + reading, list ? 's' : textOnly ? 't' : '0', step);
+      } else if (method === 'render') window.GrimoireWeb.render(id, url, renderAsk(url, list) + reading, listing || (book ? 'p' : textOnly ? 't' : '0'));
       // A form posted, as the site's own page posts it (Novelpia's list): only where the app can.
       else if (form != null) {
         if (!window.GrimoireWeb.fetchForm) throw new Error('this copy of the app cannot ask the site for its list (update the app)');
@@ -2390,6 +2517,24 @@ export async function findLinks(addresses, {
       }
       continue;
     }
+    // ArchiveDB's reader: its rows, from its contents drawer (see archiveDbList).
+    if (archiveDbBook(address)) {
+      try {
+        onProgress?.(at / addresses.length, address, 1, 0);
+        const got = await archiveDbList(address, fetchPage);
+        for (const link of got.links) {
+          if (seen.has(link.url)) continue;
+          seen.set(link.url, link);
+          links.push(link);
+        }
+        title ||= got.title;
+        pagesRead += 1;
+        if (!got.links.length) failed.push({ address, reason: 'the reader’s list of chapters came back empty (signed in to ArchiveDB in the app?)' });
+      } catch (error) {
+        failed.push({ address, reason: error.message || String(error) });
+      }
+      continue;
+    }
     // We Tried TLS's series page: its list as its page asks for it (see wetriedList).
     if (wetriedSeries(address)) {
       try {
@@ -2991,7 +3136,7 @@ export async function readPage(link, index, {
   const heading = postTitle || tidy(titleOf(doc, ''));
   // A chapter a site splits across pages: "下一页" to the rest of it.
   let further = nextPageOf(doc, page.url);
-  const story = (wordpress && wordPressStory(doc)) || azureStory(doc, page.url || link.url) || findStory(doc);
+  const story = (wordpress && wordPressStory(doc)) || azureStory(doc, page.url || link.url) || archiveDbStory(doc, link.url) || findStory(doc);
   stripPageLinks(story);
   // iNovelTranslation's "This chapter is broken" with no chapter beside it: its words not come yet.
   if (drawnInBrowser(link.url)) {

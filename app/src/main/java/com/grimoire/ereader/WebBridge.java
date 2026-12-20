@@ -344,6 +344,21 @@ public class WebBridge {
      */
     @JavascriptInterface
     public void render(final String id, final String address, final String patience, final String list) {
+        renderWith(id, address, patience, list, null);
+    }
+
+    /** As render, and once the page is there, its own controls pressed by `step`: a
+     *  script run on the page again and again until it answers "done" (then the page
+     *  is watched afresh and taken as ever) or "fail:<why>". For a reader whose
+     *  chapters have no addresses -- ArchiveDB's, its contents opened and a row tapped
+     *  (web.js, archiveDbStep). `list` "s": a contents page, never scrolled. Never
+     *  for a page still behind a check. */
+    @JavascriptInterface
+    public void renderStep(final String id, final String address, final String patience, final String list, final String step) {
+        renderWith(id, address, patience, list, step == null || step.trim().isEmpty() ? null : step);
+    }
+
+    private void renderWith(final String id, final String address, final String patience, final String list, final String step) {
         // Scrolled to the end only for a contents page, for a list that loads
         // more as it is scrolled. Never a chapter: a reader that puts the
         // next chapter under this one when the end is reached would go on
@@ -434,6 +449,7 @@ public class WebBridge {
                 job.ocrAuto = ocrAuto;
                 job.ocrTwo = ocrTwo;
                 job.readWait = readWait;
+                job.step = step;
                 // One page of a site at a time: another of its pages waits its turn here.
                 String siteKey = job.site == null ? address : job.site;
                 /* Never longer than the app waits for this page (web.js, fetchNative): given up
@@ -586,15 +602,23 @@ public class WebBridge {
              * Every other site as before. */
             + "var NP=/(^|\\.)novelpia\\.com$/i.test(location.hostname)&&!/^global\\./i.test(location.hostname);"
             + "var NP_ROW='tr[data-episode-no]';"
-            + "var SEL='a[href],[data-href],[data-url],[data-link]'+(NP?','+NP_ROW:'');"
-            + "var hrefOf=function(e){var h=e.getAttribute('href');if(h!=null)return h;if(NP&&e.matches&&e.matches(NP_ROW))return '/viewer/'+encodeURIComponent(e.getAttribute('data-episode-no')||'');return e.getAttribute('data-href')||e.getAttribute('data-url')||e.getAttribute('data-link')||'';};"
+            /* ArchiveDB (archivedb.novelpia.workers.dev): its Contents rows (role="option") load a
+             * chapter into the same page, the address never changing. A row is taken as the
+             * reader's address with its place in the list after it, #grimoire-row=<n> -- what
+             * web.js reads it by (archiveDbStep). Every other site as before. */
+            + "var AD=/^archivedb\\.novelpia\\.workers\\.dev$/i.test(location.hostname);"
+            + "var AD_ROW='[role=\"listbox\"] [role=\"option\"]';"
+            + "var SEL='a[href],[data-href],[data-url],[data-link]'+(NP?','+NP_ROW:'')+(AD?','+AD_ROW:'');"
+            + "var hrefOf=function(e){var h=e.getAttribute('href');if(h!=null)return h;if(NP&&e.matches&&e.matches(NP_ROW))return '/viewer/'+encodeURIComponent(e.getAttribute('data-episode-no')||'');"
+            + "if(AD&&e.matches&&e.matches(AD_ROW)){var at=Array.prototype.indexOf.call(document.querySelectorAll(AD_ROW),e);return at<0?'':location.origin+location.pathname+'#grimoire-row='+(at+1);}"
+            + "return e.getAttribute('data-href')||e.getAttribute('data-url')||e.getAttribute('data-link')||'';};"
             /* What a finger on e picks: the link it is in -- on Novelpia, the chapter's row, even
              * where something in the row is a link of its own. */
             + "p.sel=SEL;p.hrefOf=hrefOf;"
-            + "var pickOf=function(e){if(!e||!e.closest)return null;var a=e.closest(SEL);if(NP){var r=e.closest(NP_ROW);if(r&&(!a||a===r||r.contains(a)))return r;}return a;};"
+            + "var pickOf=function(e){if(!e||!e.closest)return null;var a=e.closest(SEL);if(NP){var r=e.closest(NP_ROW);if(r&&(!a||a===r||r.contains(a)))return r;}if(AD){var q=e.closest(AD_ROW);if(q)return q;}return a;};"
             + "var all=function(){return Array.prototype.slice.call(document.querySelectorAll(SEL)).filter(chapterish);};"
             + "var MORE=/^\\s*([+▼▽∨⌄]|(이전|다음)?\\s*(회차|목록)?\\s*(더\\s*보기|펼치기|펼쳐보기|전체\\s*보기|모두\\s*보기)|전체|show\\s*(more|all)|load\\s*more|view\\s*all|see\\s*all|more|expand|all\\s*chapters)\\s*[▼▽+…]*\\s*$/i;"
-            + "var chapterish=function(a){var h=hrefOf(a);if(!h||/^\\s*(#|javascript:)/i.test(h))return false;try{var u=new URL(h,location.href);if(!/^https?:$/.test(u.protocol))return false;if(u.origin+u.pathname+u.search===location.origin+location.pathname+location.search)return false;}catch(x){return false;}var t=(a.textContent||'').replace(/\\s+/g,' ');return !MORE.test(t)&&!pager(t,h);};"
+            + "var chapterish=function(a){var h=hrefOf(a);if(!h||/^\\s*(#|javascript:)/i.test(h))return false;try{var u=new URL(h,location.href);if(!/^https?:$/.test(u.protocol))return false;if(u.origin+u.pathname+u.search===location.origin+location.pathname+location.search&&!/^#grimoire-row=\\d+$/.test(u.hash))return false;}catch(x){return false;}var t=(a.textContent||'').replace(/\\s+/g,' ');return !MORE.test(t)&&!pager(t,h);};"
             /* A list's own page links -- Next, Prev, a page's number, "398 to 447" -- are not
              * chapters: a tap on one goes to that page (what is marked is kept), never marks it. */
             + "var PAGER=/^\\s*(next|prev(ious)?|older|newer|first|last|[\u00ab\u00bb\u2039\u203a<>]+|\ub2e4\uc74c|\uc774\uc804|\ucc98\uc74c|\ub9c8\uc9c0\ub9c9|\u4e0b\u4e00?\u9875|\u4e0a\u4e00?\u9875|\u9996\u9875|\u5c3e\u9875|\u6b21\u3078|\u524d\u3078)(\\s*(page|\ud398\uc774\uc9c0|[\u00bb\u203a>]))?\\s*$/i;"
@@ -651,7 +675,8 @@ public class WebBridge {
             + "p.dragTo=function(x,y){if(!drag)return;var c=toPage(x,y);fx=c.x;fy=c.y;follow();};"
             + "p.release=function(){var was=drag&&quiet&&!moved,a=p.from;end();if(was&&a)tap(a);};"
             + "p.cancelHold=function(){drag=false;stopRoll();cache=null;};"
-            + "p.nameOf=function(a){if(NP&&a.matches&&a.matches(NP_ROW)){var b=a.querySelector('b');if(b&&/\\S/.test(b.textContent||''))return b.textContent.replace(/\\s+/g,' ').trim().replace(/^(무료|유료|대여|소장)\\s*/,'');}var out='',last=null,w=document.createTreeWalker(a,4);for(var n=w.nextNode();n;n=w.nextNode()){var t=n.nodeValue||'';if(!t.trim()||(n.parentElement&&n.parentElement.closest('script,style')))continue;if(last&&n.parentElement!==last&&/[\\p{L}\\p{N}]$/u.test(out)&&/^[\\p{L}\\p{N}]/u.test(t))out+=' ';out+=t;last=n.parentElement;}return out.replace(/\\s+/g,' ').trim();};"
+            + "p.nameOf=function(a){if(AD&&a.matches&&a.matches(AD_ROW)){for(var ci=0;ci<a.children.length;ci++){var ch=a.children[ci],cs=(ch.getAttribute('aria-label')||'')+' '+(ch.getAttribute('title')||''),ct=(ch.textContent||'').replace(/\\s+/g,' ').trim();if(!/illustration/i.test(cs)&&ct&&!/^\\d+$/.test(ct))return ct;}}"
+            + "if(NP&&a.matches&&a.matches(NP_ROW)){var b=a.querySelector('b');if(b&&/\\S/.test(b.textContent||''))return b.textContent.replace(/\\s+/g,' ').trim().replace(/^(무료|유료|대여|소장)\\s*/,'');}var out='',last=null,w=document.createTreeWalker(a,4);for(var n=w.nextNode();n;n=w.nextNode()){var t=n.nodeValue||'';if(!t.trim()||(n.parentElement&&n.parentElement.closest('script,style')))continue;if(last&&n.parentElement!==last&&/[\\p{L}\\p{N}]$/u.test(out)&&/^[\\p{L}\\p{N}]/u.test(t))out+=' ';out+=t;last=n.parentElement;}return out.replace(/\\s+/g,' ').trim();};"
             + "p.listed=function(){return all().slice(0,5000).map(function(a){return p.nameOf(a).slice(0,140);});};"
             + "var HOLD=380,SLOP=10;"
             + "var sx=0,sy=0,ly=0,lt=0,v=0,swiping=false,held=null,sbox=null,glide=0,down=false;"
@@ -1496,6 +1521,11 @@ public class WebBridge {
         long readWait;
         /** Not taken before this (the reader's wait run out); watched all the while. */
         private long notBefore;
+        /* The page's own controls to press once it is there (see renderStep): the script,
+         * whether it has said "done", and since when it has been run. */
+        String step;
+        private boolean stepDone;
+        private long stepBegan;
 
         Rendering(String address, long quietMs, long maxMs, boolean scroll, boolean ownSiteOnly, boolean lean,
                   boolean textOnly) {
@@ -1805,6 +1835,13 @@ public class WebBridge {
                 fail("that page does not exist (404)");
                 return;
             }
+            /* Its controls to press (renderStep): pressed now the page is there, then the page
+             * watched afresh for what they bring. Never on a page still behind a check: that is
+             * said as ever, for the reader to pass. */
+            if (step != null && !stepDone && !checkingAccess && !lastShape.contains("|checking|")) {
+                runStep();
+                return;
+            }
             // A picture book's episode: walked through for its pictures first. Never a page still behind a check.
             if (pictureBook && walkBegan == 0 && !checkingAccess && !lastShape.contains("|checking|")) {
                 walkPictures();
@@ -1822,12 +1859,55 @@ public class WebBridge {
                 });
                 return;
             }
-            if (scroll && !probed && probeScript() != null && !checkingAccess && !lastShape.contains("|checking|")) {
+            if (scroll && step == null && !probed && probeScript() != null && !checkingAccess && !lastShape.contains("|checking|")) {
                 probed = true;
                 probe();
                 return;
             }
             copyPage();
+        }
+
+        /* ── the page's own controls, pressed (renderStep) ─────────────────
+         *
+         * The step is run every STEP_POLL_MS until it says "done" or "fail:…", for
+         * up to STEP_MAX_MS. What it brings is fetched by the page itself, as a tap
+         * of a reader's does -- this asks the site for nothing on its own. Done, the
+         * page is watched again from the start: its story, its stillness, the stay
+         * to confirm it, every limit counted from now. */
+        private void runStep() {
+            if (view == null || done.getCount() == 0) return;
+            if (stepBegan == 0) stepBegan = System.currentTimeMillis();
+            view.evaluateJavascript(step, (value) -> {
+                if (view == null || done.getCount() == 0) return;
+                String said = value == null ? "" : value.replace("\"", "");
+                if (said.startsWith("done")) {
+                    stepDone = true;
+                    long now = System.currentTimeMillis();
+                    lastStory = -1;
+                    storySince = now;
+                    confirmBegan = 0;
+                    confirmAt = 0;
+                    confirmFor = 0;
+                    confirmStory = -1;
+                    endScrolls = 0;
+                    dwell = 0;
+                    there = false;
+                    lastStill = "";
+                    stillSince = now;
+                    startedAt = now;
+                    main.postDelayed(this::poll, RENDER_POLL_MS);
+                    return;
+                }
+                if (said.startsWith("fail:")) {
+                    fail(said.substring(5).trim().isEmpty() ? "the page did not do what was asked of it" : said.substring(5).trim());
+                    return;
+                }
+                if (System.currentTimeMillis() - stepBegan > STEP_MAX_MS) {
+                    fail("the reader did not show the chapter when its row was tapped");
+                    return;
+                }
+                main.postDelayed(this::runStep, STEP_POLL_MS);
+            });
         }
 
         /* ── a contents page's rows that are no links ─────────────────────
@@ -2713,6 +2793,9 @@ public class WebBridge {
 
     /** The probe of a contents page's clickable rows (assets www/js/probe.js), read once. */
     private static volatile String probeSource;
+    /** How often a page's own controls are pressed or looked at again (renderStep), and for how long at most. */
+    private static final long STEP_POLL_MS = 300;
+    private static final long STEP_MAX_MS = 45000;
     private static final long PROBE_POLL_MS = 150;
     private static final long PROBE_MAX_MS = 35000;
     private static final String PROBE_STATE = "(function(){return window.__gProbe?window.__gProbe.state:'none';})()";
@@ -2802,6 +2885,9 @@ public class WebBridge {
             + "ex=function(e){if(X.has(e))return X.get(e);var r=false,a=e;"
             + "for(var d=0;a&&a!==b&&d<6;d++,a=a.parentElement){var cn=a.className;"
             + "if(CM.test(String(a.id||'')+' '+String(cn&&cn.baseVal!==undefined?cn.baseVal:cn||''))){r=true;break;}"
+            /* A list of choices (role="listbox") is no story either: ArchiveDB's contents,
+             * five hundred rows of "12화", came to more than a short chapter. */
+            + "if(a.getAttribute&&a.getAttribute('role')==='listbox'){r=true;break;}"
             /* storyseedling only: its "Author's Thoughts" box, short, is up at once and the
              * chapter some seconds after (17 s, filmed) -- the box was taken for the chapter.
              * Not counted as story there; no other site's measure changes. */

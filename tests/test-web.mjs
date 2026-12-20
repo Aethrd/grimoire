@@ -288,7 +288,8 @@ await t('the native side fetches only web addresses, and only when asked', () =>
   // (And a paused book's own pages left, to the letter, which only ever stops.)
   // (And a form posted as a site's page posts it -- Novelpia's list -- through the same web-only download.)
   // (And mobile data when the Wi-Fi has lost the internet: asked for, looked at, let go -- no address in any of them.)
-  assert.deepEqual(entries.sort(), ['fetch', 'fetchForm', 'fetchFrom', 'forgetSite', 'networkState', 'pickFromSite', 'release', 'releaseNetwork', 'render', 'showSite', 'stopAddress', 'stopAll', 'stopPage', 'useMobileData', 'wifiBack']);
+  // (And a page rendered with its own controls pressed -- ArchiveDB's contents and a row -- through render's own web-only path.)
+  assert.deepEqual(entries.sort(), ['fetch', 'fetchForm', 'fetchFrom', 'forgetSite', 'networkState', 'pickFromSite', 'release', 'releaseNetwork', 'render', 'renderStep', 'showSite', 'stopAddress', 'stopAll', 'stopPage', 'useMobileData', 'wifiBack']);
   // Which network is the phone's to say: the app only asks Android, and fetches nothing of its own for it.
   const fallback = read('app/src/main/java/com/grimoire/ereader/NetworkFallback.java');
   assert.doesNotMatch(fallback, /openConnection|new URL\(|HttpURLConnection|Socket\(/);
@@ -4534,7 +4535,7 @@ await t('the probe gives up at once on a list whose rows lead nowhere, and runs 
   const java = read('app/src/main/java/com/grimoire/ereader/WebBridge.java');
   assert.match(java, /if \(job\.probing\) \{\s+if \(request\.isForMainFrame\(\)\) job\.probeLost = true;\s+return new WebResourceResponse/);
   assert.match(java, /if \(job != null && job\.probing && request\.isForMainFrame\(\)\) \{[\s\S]{0,240}return true;/);
-  assert.match(java, /if \(scroll && !probed && probeScript\(\) != null/);
+  assert.match(java, /if \(scroll && step == null && !probed && probeScript\(\) != null/);
   assert.doesNotMatch(source, /fetch\(|XMLHttpRequest|sendBeacon|WebSocket/);
 });
 
@@ -4551,6 +4552,205 @@ await t('OCR takes turns across books, a picture is let go only once ML Kit is d
   assert.match(java, /long left = began \+ given \+ waited - System\.currentTimeMillis\(\);/);
   // And the app waits that long for it too.
   assert.match(read('app/src/main/assets/www/js/web.js'), /\(ocr \? 180000 \+ 10 \* 60000 : 0\)/);
+});
+
+
+/* ── ArchiveDB: chapters with no addresses ─────────────────────────────── */
+
+const AD_BOOK = 'https://archivedb.novelpia.workers.dev/read/bk_12858';
+const AD_TITLE = "How to Live as the Tyrant's Scoundrel Older Brother";
+const adLine = (n, i) => `발렌은 ${n}화의 ${i}번째 줄에서 천천히 고개를 들어 루디를 바라보았다.`;
+/* The reader as it is drawn (2026-12): its contents drawer empty until opened, a row
+ * per chapter (place, name, a count of illustrations), and the chapter on show in an
+ * article that opens "Chapter <n> of <all>". */
+const adArticle = (n, all) => `<article><div class="meta">Chapter ${n} of ${all} · ~7 min</div><h2>${n}화</h2><div class="body">`
+  + `<p>0${n}화</p>${Array.from({ length: 30 }, (_, i) => `<p>${adLine(n, i)}</p>`).join('')}</div></article>`;
+const adRow = (n, on) => `<div role="option" aria-selected="${on}"><span>${n}</span><span>${n}화</span><span aria-label="0 illustrations"><svg></svg>0</span></div>`;
+const adPage = (shown, all, open = false) => `<!DOCTYPE html><html><head><title>${shown}화 · ${AD_TITLE}</title></head><body>`
+  + `<div role="dialog" aria-label="Contents"><h2>Contents</h2><div role="listbox" aria-label="Chapter list">`
+  + (open ? Array.from({ length: all }, (_, i) => adRow(i + 1, i + 1 === shown)).join('') : '') + '</div></div>'
+  + `<header><button aria-label="Back to book details">←</button><button aria-label="Open contents">☰</button><span>${AD_TITLE}</span></header>`
+  + `<div role="progressbar">0%</div><main><button>↑ Load earlier chapter</button><div>Chapter ${shown} · ${shown}화</div>${adArticle(shown, all)}</main>`
+  + `<div>Chapter ${shown} of ${all}: ${shown}화</div></body></html>`;
+
+/** The reader, alive: its drawer filled when opened, a row tapped swapping its chapter in a moment later. */
+async function adReader(shown, all) {
+  const { JSDOM } = await import('jsdom');
+  const dom = new JSDOM(adPage(shown, all), { runScripts: 'outside-only', url: AD_BOOK });
+  const w = dom.window;
+  const d = w.document;
+  const pressed = [];
+  d.querySelector('[aria-label="Open contents"]').addEventListener('click', () => {
+    pressed.push('open');
+    const list = d.querySelector('[role="listbox"]');
+    setTimeout(() => {
+      list.innerHTML = Array.from({ length: all }, (_, i) => adRow(i + 1, i + 1 === shown)).join('');
+      list.querySelectorAll('[role="option"]').forEach((row, i) => row.addEventListener('click', () => {
+        pressed.push(i + 1);
+        setTimeout(() => {
+          shown = i + 1;
+          d.querySelector('main article').outerHTML = adArticle(shown, all);
+          d.title = `${shown}화 · ${AD_TITLE}`;
+        }, 40);
+      }));
+    }, 30);
+  });
+  return { w, pressed };
+}
+
+/** The step run as the renderer runs it: again and again, until it is done or fails. */
+async function adStep(w, row) {
+  const step = web.archiveDbStep(row);
+  for (let i = 0; i < 100; i += 1) {
+    const said = w.eval(step);
+    if (said === 'done' || said.startsWith('fail:')) return said;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  return 'timeout';
+}
+
+await t('ArchiveDB: a chapter is read by its row -- contents opened, that row tapped, taken once it is on show; only those two pressed', async () => {
+  // Another chapter on show (where the reader last was): its row tapped.
+  const r = await adReader(2, 538);
+  assert.equal(await adStep(r.w, 5), 'done');
+  assert.deepEqual(r.pressed, ['open', 5]);
+  assert.match(r.w.document.querySelector('main article').textContent, /^Chapter 5 of 538/);
+  r.w.close();
+  // That chapter on show already: nothing tapped but the contents.
+  const same = await adReader(7, 538);
+  assert.equal(await adStep(same.w, 7), 'done');
+  assert.deepEqual(same.pressed, ['open']);
+  same.w.close();
+  // A chapter the book has not: said, not waited out.
+  const short = await adReader(1, 12);
+  assert.match(await adStep(short.w, 40), /^fail:the reader lists 12 chapters, not 40$/);
+  short.w.close();
+  // The list: the drawer opened, taken once its rows stop coming; nothing tapped.
+  const list = await adReader(2, 538);
+  assert.equal(await adStep(list.w, 0), 'done');
+  assert.deepEqual(list.pressed, ['open']);
+  const got = web.archiveDbRows(list.w.document.documentElement.outerHTML, AD_BOOK);
+  assert.equal(got.rows.length, 538);
+  assert.deepEqual(got.rows[0], { url: `${AD_BOOK}#grimoire-row=1`, text: '1화' });
+  assert.deepEqual(got.rows[537], { url: `${AD_BOOK}#grimoire-row=538`, text: '538화' });
+  assert.equal(got.title, AD_TITLE);
+  list.w.close();
+});
+
+await t('ArchiveDB: its list is the reader’s drawer, read in the browser with the step; its chapters are their articles, a wrong one asked for again', async () => {
+  const asked = [];
+  const fetchPage = async (url, options = {}) => {
+    asked.push({ url, ...options });
+    return { url, status: 200, type: 'text/html', rendered: true, blob: new Blob([adPage(2, 538, true)], { type: 'text/html' }) };
+  };
+  const found = await web.findLinks([`${AD_BOOK}#grimoire-row=9`], { fetchPage, listGap: 0 });
+  assert.equal(found.links.length, 538);
+  assert.equal(found.links[4].url, `${AD_BOOK}#grimoire-row=5`);
+  assert.equal(found.links[4].text, '5화');
+  assert.equal(found.title, AD_TITLE);
+  assert.equal(found.failed.length, 0);
+  // Once, at the reader's own address, with the drawer opened (the step for the list).
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].url, AD_BOOK);
+  assert.equal(asked[0].list, true);
+  assert.equal(asked[0].step, web.archiveDbStep(0));
+  assert.equal(web.likelyChapters(found.links, AD_BOOK).size, 538);
+  // Empty (signed out, say): said, not taken for a book.
+  const none = await web.findLinks([AD_BOOK], { listGap: 0, fetchPage: async (url) => ({ url, status: 200, type: 'text/html', rendered: true, blob: new Blob([adPage(2, 538)], { type: 'text/html' }) }) });
+  assert.match(none.failed[0].reason, /came back empty \(signed in to ArchiveDB/);
+
+  // A chapter: its article, without the "Chapter 5 of 538" line; the rest of the page left out.
+  const shown = (n) => async (url) => ({ url, status: 200, type: 'text/html', rendered: true, blob: new Blob([adPage(n, 538, true)], { type: 'text/html' }) });
+  const link = { url: `${AD_BOOK}#grimoire-row=5`, text: '5화' };
+  const read = await web.readPage(link, 4, { fetchPage: shown(5), pictures: false });
+  assert.match(read.chapter.html, /05화/);
+  assert.match(read.chapter.html, new RegExp(adLine(5, 29)));
+  assert.doesNotMatch(read.chapter.html, /Chapter 5 of 538|Open contents|Load earlier|\b6화|illustrations/);
+  // The reader still on another chapter: never kept as this one.
+  await assert.rejects(web.readPage(link, 4, { fetchPage: shown(6), pictures: false }), /another chapter|not loaded|did not load|came/i);
+  // Every other site: no row, no step.
+  assert.equal(web.archiveDbRow('https://other.example/read/bk_1#grimoire-row=3'), null);
+  assert.equal(web.archiveDbStory(new DOMParser().parseFromString(adPage(5, 9), 'text/html'), 'https://other.example/x'), null);
+});
+
+await t('ArchiveDB: asked of the app at the reader’s address, the row’s step with it; handed back at the chapter’s own; an app without the step says to update', async () => {
+  const before = window.GrimoireWeb;
+  const sent = [];
+  window.GrimoireWeb = { fetch() {}, render() { throw new Error('not this'); }, renderStep: (...args) => sent.push(args), release() {} };
+  const asking = web.download(`${AD_BOOK}#grimoire-row=5`, { textOnly: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sent.length, 1);
+  const [id, url, , list, step] = sent[0];
+  assert.equal(url, AD_BOOK);
+  assert.equal(list, 't');
+  assert.equal(step, web.archiveDbStep(5));
+  const path = `data:text/html;base64,${Buffer.from(adPage(5, 538, true)).toString('base64')}`;
+  web.settleWeb(id, true, JSON.stringify({ url: AD_BOOK, status: 200, type: 'text/html', path, rendered: true }));
+  const page = await asking;
+  assert.equal(page.url, `${AD_BOOK}#grimoire-row=5`);
+  assert.equal(page.rendered, true);
+  // The list: "s", never scrolled.
+  const listing = web.download(AD_BOOK, { list: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual([sent[1][1], sent[1][3], sent[1][4]], [AD_BOOK, 's', web.archiveDbStep(0)]);
+  web.settleWeb(sent[1][0], false, 'stopped');
+  await assert.rejects(listing, /stopped/);
+  window.GrimoireWeb = { fetch() {}, render() {}, release() {} };
+  await assert.rejects(web.download(`${AD_BOOK}#grimoire-row=2`), /update the app/);
+  window.GrimoireWeb = before;
+  // In the renderer: the step pressed once the page is there, then the page watched afresh; never a probe.
+  const java = read('app/src/main/java/com/grimoire/ereader/WebBridge.java');
+  assert.match(java, /public void renderStep\(final String id, final String address, final String patience, final String list, final String step\)/);
+  assert.match(java, /if \(step != null && !stepDone && !checkingAccess && !lastShape\.contains\("\|checking\|"\)\) \{\s+runStep\(\);\s+return;/);
+  assert.match(java, /if \(scroll && step == null && !probed/);
+  assert.match(java, /stepDone = true;[\s\S]{0,900}startedAt = now;\s+main\.postDelayed\(this::poll, RENDER_POLL_MS\);/);
+});
+
+await t('ArchiveDB: a contents drawer of hundreds of rows is no story; its rows can be picked by hand, each as its row', async () => {
+  const { JSDOM } = await import('jsdom');
+  const java = read('app/src/main/java/com/grimoire/ereader/WebBridge.java');
+  const script = (name) => {
+    const at = java.indexOf(`String ${name} = `);
+    const end = java.indexOf(';\n', java.indexOf('})()', at));
+    return [...java.slice(at, end).split('\n').filter((l) => /^\s*(\+ |(private static final )?String )/.test(l)).join('\n')
+      .matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`)).join('');
+  };
+  // The drawer alone: nothing there to take as a chapter. With the chapter: the chapter.
+  const shape = (html) => Number(new JSDOM(html, { runScripts: 'outside-only', url: AD_BOOK }).window.eval(script('SHAPE')).split('|')[7]);
+  const drawer = `<div role="listbox" aria-label="Chapter list">${Array.from({ length: 538 }, (_, i) => adRow(i + 1, false)).join('')}</div>`;
+  assert.ok(shape(`<html><body>${drawer}</body></html>`) < 300);
+  // (The fake chapter is thirty short lines: a "short story" by the renderer's measure, 400+ over 8+ lines.)
+  assert.ok(shape(adPage(5, 538, true)) >= 900);
+  // Picked: tapped first and last, the rows between, each the reader's address with its place.
+  const dom = new JSDOM(adPage(2, 20, true), { runScripts: 'outside-only', url: AD_BOOK });
+  const w = dom.window;
+  w.requestAnimationFrame = (fn) => setTimeout(() => fn(Date.now()), 16);
+  w.cancelAnimationFrame = (id) => clearTimeout(id);
+  w.eval(script('PICKABLE'));
+  const rows = w.document.querySelectorAll('[role="option"]');
+  const tap = (el) => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.equal(tap(rows[3].children[1]), false, 'the tap was not followed');
+  tap(rows[6]);
+  const picked = JSON.parse(w.eval(script('PICKED')));
+  assert.deepEqual(picked.map((l) => l.url), [4, 5, 6, 7].map((n) => `${AD_BOOK}#grimoire-row=${n}`));
+  assert.deepEqual(picked.map((l) => l.text), ['4화', '5화', '6화', '7화']);
+  w.close();
+  // Another site's role="option" rows are not picked so.
+  const other = new JSDOM(adPage(2, 5, true), { runScripts: 'outside-only', url: 'https://other.example/read/bk_1' });
+  other.window.requestAnimationFrame = (fn) => setTimeout(() => fn(Date.now()), 16);
+  other.window.cancelAnimationFrame = (id) => clearTimeout(id);
+  other.window.eval(script('PICKABLE'));
+  assert.deepEqual(JSON.parse(other.window.eval(script('LISTED'))), []);
+  other.window.close();
+  // And handed back to the app with the row kept (its other fragments dropped as ever).
+  const before = window.GrimoireWeb;
+  let pickId = '';
+  window.GrimoireWeb = { fetch() {}, pickFromSite: (id) => { pickId = id; }, release() {} };
+  const picking = web.pickSite(AD_BOOK);
+  web.settleWeb(pickId, true, JSON.stringify({ url: AD_BOOK, links: [{ url: `${AD_BOOK}#grimoire-row=4`, text: '4화' }, { url: 'https://x.example/c/1#top', text: '1화' }] }));
+  const got = await picking;
+  assert.deepEqual(got.links.map((l) => l.url), [`${AD_BOOK}#grimoire-row=4`, 'https://x.example/c/1']);
+  window.GrimoireWeb = before;
 });
 
 console.log(`\n${pass} assertions passed`);
