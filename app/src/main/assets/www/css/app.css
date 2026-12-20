@@ -1039,6 +1039,37 @@ body[data-view="reader"] .stepper {
 .spark { display: flex; align-items: flex-end; gap: 3px; height: 60px; }
 .spark i { flex: 1; background: var(--accent-400); border-radius: 2px 2px 0 0;
            min-height: 2px; }
+/* Each month's whole height a tap target, not only its coloured part (a quiet month is 2px). */
+.spark-block { position: relative; }
+.spark-col { flex: 1; height: 100%; min-width: 0; display: flex; align-items: flex-end;
+             padding: 0; border: 0; background: none; cursor: pointer; border-radius: 4px 4px 0 0; }
+.spark-col i { flex: none; width: 100%; border-radius: 4px 4px 0 0; }
+.spark-col i.none { opacity: .35; }
+.spark-col.picked { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.spark-col.picked i { background: var(--text); }
+.spark-labels { display: flex; gap: 3px; margin-top: 4px; }
+.spark-labels span { flex: 1; min-width: 0; text-align: center; font-size: 9px; color: var(--muted); }
+
+/* Languages: a pie with nothing on it, its legend saying everything. Slots validated
+ * against this app's own backgrounds, dark and light (dataviz validate_palette). */
+.lang-block { --lang-1: #338ced; --lang-2: #e76624; --lang-3: #00a888; --lang-4: #d28e05;
+              --lang-5: #e24d8b; --lang-6: #0aac23; --lang-other: var(--neutral-700); --lang-none: var(--neutral-800); }
+[data-mode="light"] .lang-block { --lang-1: #257de0; --lang-2: #f47230; --lang-3: #00b894; --lang-4: #f2a600;
+              --lang-5: #ee7fac; --lang-6: #008a17; --lang-other: var(--neutral-500); --lang-none: var(--neutral-400); }
+.lang-figure { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 16px; align-items: center; }
+.lang-pie { width: 128px; height: 128px; display: block; }
+/* A 2px gap of the page between slices. */
+.lang-slice { stroke: var(--bg); stroke-width: 2; stroke-linejoin: round; }
+.lang-legend { display: grid; gap: 6px; min-width: 0; }
+.lang-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; column-gap: 8px; align-items: baseline;
+            font-size: 13px; line-height: 1.3; }
+.lang-row i { width: 10px; height: 10px; border-radius: 2px; align-self: center; }
+.lang-row .lang-name { min-width: 0; overflow-wrap: anywhere; }
+.lang-row .lang-name small { display: block; font-size: 10px; color: var(--muted); }
+.lang-row b { font-variant-numeric: tabular-nums; text-align: right; }
+.lang-row .lang-count { grid-column: 2 / 4; font-size: 11px; color: var(--muted); margin-top: -2px; }
+.lang-status { font-size: 11px; margin: 10px 0 0; }
+.lang-status[hidden] { display: none; }
 
 .totals { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1px;
           background: var(--divider); border: 1px solid var(--divider); }

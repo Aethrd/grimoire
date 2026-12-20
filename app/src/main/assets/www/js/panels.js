@@ -16,6 +16,7 @@ import * as translate from './translate.js';
 import * as blobs from './blobs.js';
 import * as frames from './frame.js';
 import * as fonts from './fonts.js';
+import * as langdetect from './langdetect.js';
 
 const el = (id) => document.getElementById(id);
 const escape = (s) => String(s ?? '').replace(/[&<>"]/g, (c) =>
@@ -1854,26 +1855,97 @@ export async function openStats({ onOpen = null } = {}) {
   // This week in view, the oldest scrolled off to the left.
   requestAnimationFrame(() => { scroller.scrollLeft = scroller.scrollWidth; });
 
-  const months = new Array(12).fill(0);
+  /* Words, twelve months: a column a month, this month at the right. A tap on
+   * a column says exactly what that month was -- words, pages, time,
+   * chapters, books and days read -- as a day's square does above: closed by
+   * a second tap or a tap anywhere else, moved by a tap on another column. */
   const now = new Date();
+  const months = Array.from({ length: 12 }, (_, i) => {
+    const at = new Date(now.getFullYear(), now.getMonth() - (11 - i), 1);
+    return { at, words: 0, pages: 0, ms: 0, chapters: 0, books: new Set(), days: new Set() };
+  });
   for (const event of log) {
     const at = new Date(event.at);
     const delta = (now.getFullYear() - at.getFullYear()) * 12 + (now.getMonth() - at.getMonth());
-    if (delta >= 0 && delta < 12) months[11 - delta] += event.words;
+    if (delta < 0 || delta >= 12) continue;
+    const month = months[11 - delta];
+    month.words += event.words || 0;
+    month.pages += event.pages || 0;
+    month.ms += event.activeMs || 0;
+    month.chapters += event.chapters || 0;
+    if (event.bookId != null) month.books.add(event.bookId);
+    if ((event.words || 0) > 0 || (event.pages || 0) > 0) month.days.add(event.day);
   }
   const spark = document.createElement('section');
-  spark.className = 'block';
-  spark.innerHTML = '<h2>Words, twelve months</h2>';
+  spark.className = 'block spark-block';
+  spark.innerHTML = '<h2>Words, twelve months</h2><p class="muted" style="font-size:11px;margin:-4px 0 10px">Tap a month for its numbers.</p>';
   const bars = document.createElement('div');
   bars.className = 'spark';
-  const peak = Math.max(1, ...months);
-  for (const value of months) {
+  bars.setAttribute('role', 'list');
+  const peak = Math.max(1, ...months.map((m) => m.words));
+  const monthName = (at, style) => at.toLocaleDateString(undefined, { month: style, ...(style === 'long' ? { year: 'numeric' } : {}) });
+  months.forEach((month, i) => {
+    // The whole height is the column's to tap, not only its coloured part: a quiet month is 2px tall.
+    const column = document.createElement('button');
+    column.type = 'button';
+    column.className = 'spark-col';
+    column.dataset.month = String(i);
+    column.setAttribute('role', 'listitem');
+    column.setAttribute('aria-label', `${monthName(month.at, 'long')}: ${month.words.toLocaleString()} words`);
     const bar = document.createElement('i');
-    bar.style.height = `${Math.max(2, (value / peak) * 100)}%`;
-    bars.appendChild(bar);
-  }
-  spark.appendChild(bars);
+    bar.style.height = `${Math.max(2, (month.words / peak) * 100)}%`;
+    if (!month.words) bar.classList.add('none');
+    column.appendChild(bar);
+    bars.appendChild(column);
+  });
+  const labels = document.createElement('div');
+  labels.className = 'spark-labels';
+  labels.setAttribute('aria-hidden', 'true');
+  labels.innerHTML = months.map((m) => `<span>${escape(monthName(m.at, 'narrow'))}</span>`).join('');
+  spark.append(bars, labels);
+  const sparkTip = document.createElement('div');
+  sparkTip.className = 'heat-tip spark-tip';
+  sparkTip.hidden = true;
+  spark.appendChild(sparkTip);
+  let sparkFor = null;
+  const closeSparkTip = () => {
+    sparkTip.hidden = true;
+    sparkFor?.classList.remove('picked');
+    sparkFor = null;
+    document.removeEventListener('pointerdown', outsideSpark, true);
+  };
+  const outsideSpark = (event) => {
+    if (sparkTip.contains(event.target)) return;
+    if (event.target?.closest?.('.spark-col')) return;   // the column's own tap decides
+    closeSparkTip();
+  };
+  bars.addEventListener('click', (event) => {
+    const column = event.target?.closest?.('.spark-col');
+    if (!column) return;
+    if (sparkFor === column) { closeSparkTip(); return; }
+    sparkFor?.classList.remove('picked');
+    sparkFor = column;
+    column.classList.add('picked');
+    const month = months[Number(column.dataset.month)];
+    const share = peak > 1 && month.words ? ` · ${Math.round((month.words / months.reduce((n, m) => n + m.words, 0)) * 100)}% of the year` : '';
+    sparkTip.innerHTML = `<b>${escape(monthName(month.at, 'long'))}</b>`
+      + (month.words || month.pages || month.ms
+        ? `<span>${month.words.toLocaleString()} word${month.words === 1 ? '' : 's'}${escape(share)}</span>`
+          + `<span>${month.pages.toLocaleString()} page${month.pages === 1 ? '' : 's'} · ${escape(minutes(month.ms))}</span>`
+          + `<small>${month.chapters.toLocaleString()} chapter${month.chapters === 1 ? '' : 's'} · ${month.books.size} book${month.books.size === 1 ? '' : 's'} · ${month.days.size} day${month.days.size === 1 ? '' : 's'} read</small>`
+        : '<span class="muted">Nothing read</span>');
+    sparkTip.hidden = false;
+    // Over the column, kept inside the section.
+    const box = spark.getBoundingClientRect();
+    const at = column.getBoundingClientRect();
+    const width = sparkTip.offsetWidth || 180;
+    sparkTip.style.left = `${Math.max(0, Math.min(box.width - width, at.left - box.left + at.width / 2 - width / 2))}px`;
+    sparkTip.style.top = `${at.bottom - box.top + 6}px`;
+    document.addEventListener('pointerdown', outsideSpark, true);
+  });
   body.appendChild(spark);
+  const languagesShown = languagesBlock(shelf, hidden);
+  body.appendChild(languagesShown);
 
   const visible = shelf;
   // Finished once, whichever edition it was finished in.
@@ -1915,10 +1987,13 @@ export async function openStats({ onOpen = null } = {}) {
   ]) {
     const cell = document.createElement('div');
     cell.innerHTML = `<b>${value}</b><small>${label} — ${sub}</small>`;
+    if (label === 'Languages') cell.className = 'fact-languages';
     grid.appendChild(cell);
   }
   totals.appendChild(grid);
   body.appendChild(totals);
+  // The languages as the books' own text says them (the chart above), once it has read them.
+  languagesShown.sayTotals?.();
 
   // Unearned milestones show real progress, never a locked mystery.
   const milestones = document.createElement('section');
@@ -1973,6 +2048,168 @@ export async function openStats({ onOpen = null } = {}) {
 /** Whether a book is the English edition of its bundle. */
 const isEnglish = (book) => /^en\b/i.test(book.lang || '')
   || (!book.lang && /^[\x20-\x7E\u2018-\u201D\u2013\u2014…]+$/.test(book.title || ''));
+
+/* ── Languages: what the books are written in ──────────────────────────
+ *
+ * Read from each book's own text (langdetect.js), not its file's language or
+ * its tags: a few chapters from its middle, kept on this phone once read. A
+ * book is the language most of its words are in -- a Korean novel's English
+ * status windows, or a translation's Korean names, do not move it.
+ *
+ * A pie with nothing written on it; beside it a legend that says it all --
+ * each language, its share and its number of books. Kept uncluttered: six
+ * languages at most, and any under 3% folded into "Other" (named under it),
+ * so no sliver needs a label. Books never read before are read after the page
+ * is drawn, a book at a time, the pie filled in as they come. */
+const LANG_SLICES = 6;
+const LANG_SMALL = 0.03;
+const PIE_R = 92;
+
+function languagesBlock(shelf, hidden) {
+  const block = document.createElement('section');
+  block.className = 'block lang-block';
+  block.innerHTML = '<h2>Languages</h2>'
+    + '<p class="muted" style="font-size:11px;margin:-4px 0 10px">Read from each book’s own text, not its tags. '
+    + 'A book counts in the language most of its words are in.</p>';
+  const chart = document.createElement('div');
+  chart.className = 'lang-chart';
+  const legend = document.createElement('div');
+  legend.className = 'lang-legend';
+  legend.setAttribute('role', 'list');
+  const status = document.createElement('p');
+  status.className = 'muted lang-status';
+  const figure = document.createElement('div');
+  figure.className = 'lang-figure';
+  figure.append(chart, legend);
+  block.append(figure, status);
+
+  const books = shelf.filter((b) => !hidden.has(b.id));
+  const results = new Map();   // book id → { code, share, shares, pictures }
+  for (const book of books) {
+    const known = langdetect.knownLanguage(book);
+    if (known) results.set(book.id, known);
+  }
+  const groups = () => {
+    const byCode = new Map();
+    for (const book of books) {
+      const result = results.get(book.id);
+      if (!result) continue;
+      const code = result.code || 'none';
+      const group = byCode.get(code) || { code, books: 0 };
+      group.books += 1;
+      byCode.set(code, group);
+    }
+    const sorted = [...byCode.values()].sort((a, b) => b.books - a.books || a.code.localeCompare(b.code));
+    const total = sorted.reduce((n, g) => n + g.books, 0);
+    /* Kept: the six largest that are 3% or more -- the biggest always, however small.
+     * The rest one "Other", unless that would be a single language, which keeps its name. */
+    const kept = sorted.filter((g, i) => i === 0 || (i < LANG_SLICES && g.books / total >= LANG_SMALL));
+    const rest = sorted.filter((g) => !kept.includes(g));
+    if (rest.length <= 1) return sorted.slice(0, kept.length + rest.length);
+    return [...kept, { code: 'other', books: rest.reduce((n, g) => n + g.books, 0), members: rest }];
+  };
+  const nameOf = (group) => (group.code === 'other' ? 'Other' : group.code === 'none' ? 'No text (pictures)' : langdetect.languageName(group.code));
+  // Slots in order among the languages; "Other" and "No text" a neutral each, never a slot.
+  const coloursOf = (list) => {
+    let slot = 0;
+    return list.map((g) => (g.code === 'other' ? 'var(--lang-other)' : g.code === 'none' ? 'var(--lang-none)' : `var(--lang-${(slot += 1)})`));
+  };
+
+  const draw = () => {
+    const list = groups();
+    const total = list.reduce((n, g) => n + g.books, 0);
+    chart.innerHTML = '';
+    legend.innerHTML = '';
+    if (!total) {
+      chart.innerHTML = '<p class="muted" style="font-size:12px">No books read for their language yet.</p>';
+      return list;
+    }
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 200 200');
+    svg.setAttribute('class', 'lang-pie');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', list.map((g) => `${nameOf(g)} ${g.books}`).join(', '));
+    let angle = -Math.PI / 2;
+    const colours = coloursOf(list);
+    list.forEach((group, i) => {
+      const sweep = (group.books / total) * Math.PI * 2;
+      let shape;
+      if (list.length === 1) {
+        shape = document.createElementNS(svg.namespaceURI, 'circle');
+        shape.setAttribute('cx', '100'); shape.setAttribute('cy', '100'); shape.setAttribute('r', String(PIE_R));
+      } else {
+        const x1 = 100 + PIE_R * Math.cos(angle);
+        const y1 = 100 + PIE_R * Math.sin(angle);
+        const x2 = 100 + PIE_R * Math.cos(angle + sweep);
+        const y2 = 100 + PIE_R * Math.sin(angle + sweep);
+        shape = document.createElementNS(svg.namespaceURI, 'path');
+        shape.setAttribute('d', `M100 100 L${x1.toFixed(2)} ${y1.toFixed(2)} A${PIE_R} ${PIE_R} 0 ${sweep > Math.PI ? 1 : 0} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z`);
+      }
+      shape.setAttribute('class', 'lang-slice');
+      shape.setAttribute('fill', colours[i]);
+      shape.dataset.code = group.code;
+      angle += sweep;
+      svg.appendChild(shape);
+
+      const row = document.createElement('div');
+      row.className = 'lang-row';
+      row.dataset.code = group.code;
+      row.setAttribute('role', 'listitem');
+      const pct = (group.books / total) * 100;
+      row.innerHTML = `<i style="background:${colours[i]}"></i>`
+        + `<span class="lang-name">${escape(nameOf(group))}`
+        + (group.members ? `<small>${escape(group.members.map((g) => `${nameOf(g)} ${g.books.toLocaleString()}`).join(' · '))}</small>` : '')
+        + '</span>'
+        + `<b>${pct > 0 && pct < 1 ? '<1' : Math.round(pct)}%</b>`
+        + `<span class="lang-count">${group.books.toLocaleString()} book${group.books === 1 ? '' : 's'}</span>`;
+      legend.appendChild(row);
+    });
+    chart.appendChild(svg);
+    block.sayTotals();
+    return list;
+  };
+
+  /* The Totals' "Languages", told the same: each book's text, where it has been
+   * read; the file's word (and its title's writing) for a book not read yet, or
+   * whose text says nothing -- a manga is in a language, its pictures not. A
+   * mixed book is no language of its own. */
+  block.sayTotals = () => {
+    const cell = block.parentNode?.querySelector('.fact-languages');
+    if (!cell) return;
+    const codes = new Set();
+    for (const book of books) {
+      const result = results.get(book.id);
+      const code = result?.code || languageOfBook(book);
+      if (code && code !== 'mixed') codes.add(code);
+    }
+    const names = [...codes].map(langdetect.languageName).sort();
+    cell.innerHTML = `<b>${codes.size || '—'}</b><small>Languages — ${escape(names.length ? names.join(', ') : 'none found in the text')}</small>`;
+  };
+
+  draw();
+  const unread = books.filter((b) => !results.has(b.id));
+  const say = () => {
+    const left = books.filter((b) => !results.has(b.id)).length;
+    status.textContent = left ? `Reading ${left.toLocaleString()} book${left === 1 ? '' : 's'} for their language…` : '';
+    status.hidden = !left;
+  };
+  say();
+  if (unread.length) {
+    (async () => {
+      let since = 0;
+      for (const book of unread) {
+        // The page drawn again, or left: this one stops (what it read is kept).
+        if (!block.isConnected && since > 0) return;
+        try { results.set(book.id, await langdetect.bookLanguage(book)); } catch { results.set(book.id, { code: null, share: 0, shares: {} }); }
+        since += 1;
+        // A book at a time, the page left free between them; the pie redrawn every few.
+        if (since % 8 === 0 || since === unread.length) { draw(); say(); }
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    })();
+  }
+  return block;
+}
 
 function entryOf(item) {
   const editions = item.bundle || [item];
