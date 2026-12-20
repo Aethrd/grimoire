@@ -492,6 +492,12 @@ export function archiveDbStep(row) {
   const n = Math.max(0, Math.floor(Number(row) || 0));
   return `(function(){try{var N=${n};`
     + "var S=window.__gStep||(window.__gStep={opened:0,tapped:0,last:-1,same:0,rows:-1,rs:0});"
+    /* The reader adds the next chapter by itself once the end of one is in view -- and a
+     * short chapter's end is in view at once, so 9화 became 10화 before it was taken (and
+     * the site's saved place ran ahead). A gap after every chapter keeps the end out of
+     * view: style only, nothing of the page's own moved. */
+    + "if(!document.getElementById('grimoire-hold')){var H=document.createElement('style');H.id='grimoire-hold';"
+    + "H.textContent='main article{margin-bottom:250000px!important}';(document.head||document.documentElement).appendChild(H);}"
     + "var L=document.querySelector('[role=\"listbox\"][aria-label=\"Chapter list\"]')||document.querySelector('[role=\"listbox\"]');"
     + "var R=L?L.querySelectorAll('[role=\"option\"]'):[];"
     // Pressed once, and again only if no rows have come in 3 s (a second press may close it).
@@ -506,11 +512,16 @@ export function archiveDbStep(row) {
     // The chapter on show: its article, which opens 'Chapter <n> of <all>'.
     + "var A=null,X=document.querySelectorAll('article');"
     + "for(var j=0;j<X.length;j++){if(new RegExp('^\\\\s*Chapter\\\\s+'+N+'\\\\s+of\\\\s+\\\\d+').test(X[j].textContent||'')){A=X[j];break;}}"
-    + "if(!A){if(!S.tapped){S.tapped=1;R[N-1].click();}return 'wait';}"
+    // Not on show: its row tapped -- again after 6 s with nothing, three times at most.
+    + "if(!A){if(S.tapped<3&&(!S.tappedAt||Date.now()-S.tappedAt>6000)){S.tapped++;S.tappedAt=Date.now();R[N-1].click();}return 'wait';}"
     + "var len=(A.textContent||'').replace(/\\s+/g,'').length;"
     + "if(len<60){S.last=-1;S.same=0;return 'wait';}"
     + "if(len===S.last){S.same++;}else{S.last=len;S.same=0;}"
-    + "return S.same>=2?'done':'wait';"
+    /* Done: a copy of it kept beside the page (#grimoire-kept, outside the reader's own),
+     * so that whatever the reader shows next, this chapter is what is taken. */
+    + "if(S.same<2)return 'wait';"
+    + "var K=document.getElementById('grimoire-kept');if(!K){K=document.createElement('div');K.id='grimoire-kept';document.body.appendChild(K);}"
+    + "K.setAttribute('data-grimoire-row',String(N));K.innerHTML='';K.appendChild(A.cloneNode(true));return 'done';"
     + "}catch(e){return 'wait';}})()";
 }
 
@@ -543,7 +554,10 @@ export function archiveDbStory(doc, url) {
   const row = archiveDbRow(url);
   if (!row) return null;
   const opens = new RegExp(`^\\s*Chapter\\s+${row}\\s+of\\s+\\d+`);
-  const article = [...doc.querySelectorAll('article')].find((a) => opens.test(a.textContent || ''));
+  // The copy kept when it was on show (archiveDbStep), else the reader's own.
+  const kept = doc.querySelector(`#grimoire-kept[data-grimoire-row="${row}"] article`);
+  const article = (kept && opens.test(kept.textContent || '') ? kept : null)
+    || [...doc.querySelectorAll('article')].find((a) => opens.test(a.textContent || ''));
   if (!article) return null;
   const story = article.cloneNode(true);
   for (const node of [...story.querySelectorAll('*')]) {

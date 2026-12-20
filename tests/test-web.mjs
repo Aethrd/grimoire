@@ -4591,6 +4591,10 @@ async function adReader(shown, all) {
           shown = i + 1;
           d.querySelector('main article').outerHTML = adArticle(shown, all);
           d.title = `${shown}화 · ${AD_TITLE}`;
+          // As the real one: the next chapter put in its place once this one's end is in view --
+          // at once for a short chapter, unless something keeps its end away.
+          const gap = [...d.querySelectorAll('style')].some((st) => /main article\{margin-bottom:\d{5,}px/.test(st.textContent));
+          if (!gap) setTimeout(() => { shown += 1; pressed.push(`advanced to ${shown}`); d.querySelector('main article').outerHTML = adArticle(shown, all); }, 70);
         }, 40);
       }));
     }, 30);
@@ -4615,6 +4619,14 @@ await t('ArchiveDB: a chapter is read by its row -- contents opened, that row ta
   assert.equal(await adStep(r.w, 5), 'done');
   assert.deepEqual(r.pressed, ['open', 5]);
   assert.match(r.w.document.querySelector('main article').textContent, /^Chapter 5 of 538/);
+  // Kept where the reader is: never moved on to 6화 by itself, and a copy kept beside it.
+  await new Promise((done) => setTimeout(done, 200));
+  assert.deepEqual(r.pressed, ['open', 5]);
+  assert.equal(r.w.document.querySelector('#grimoire-kept').getAttribute('data-grimoire-row'), '5');
+  // Even if it had: the kept copy is what is taken.
+  r.w.document.querySelector('main article').outerHTML = adArticle(6, 538);
+  const taken = new DOMParser().parseFromString(r.w.document.documentElement.outerHTML, 'text/html');
+  assert.match(web.archiveDbStory(taken, `${AD_BOOK}#grimoire-row=5`).textContent, new RegExp(adLine(5, 3)));
   r.w.close();
   // That chapter on show already: nothing tapped but the contents.
   const same = await adReader(7, 538);
