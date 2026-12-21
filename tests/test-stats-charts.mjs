@@ -98,6 +98,30 @@ await t('a book whose chapters are still their file\u2019s XHTML (most EPUBs, un
   for (let index = 0; index < 6; index += 1) await store.del('chapters', [id, index]);
 });
 
+await t('read once and kept: a book as the library keeps it (no chapter count on it) is not read again on the next visit', async () => {
+  // The bug: the kept result was checked against a chapter count books do not carry, so every visit read every book again.
+  const id = await store.add('books', { title: 'As kept', fingerprint: 't:kept', addedAt: 98, words: 4000 });
+  for (let index = 0; index < 4; index += 1) await store.put('chapters', { bookId: id, index, title: `Ch ${index}`, html: p(KO.repeat(8)), words: 1000 });
+  const book = await store.get('books', id);
+  assert.equal(book.chapters, undefined);
+  assert.equal((await lang.bookLanguage(book)).code, 'ko');
+  assert.equal(lang.knownLanguage(book)?.code, 'ko');
+  // Its chapters gone from under it: still known, nothing read.
+  for (let index = 0; index < 4; index += 1) await store.del('chapters', [id, index]);
+  assert.equal((await lang.bookLanguage(book)).code, 'ko');
+  // Changed (words): read again -- and with no chapters now, nothing to read.
+  assert.equal((await lang.bookLanguage({ ...book, words: 10 })).code, null);
+  await store.del('books', id);
+  // Kept as v2 kept it (a chapter count in front): still good, not read again.
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  const kept = JSON.parse(window.localStorage.getItem('grimoire.contentLanguage.v2'));
+  kept.legacy = { sig: '12:500:Old one', result: { code: 'ja', share: 0.9, shares: { ja: 0.9 } } };
+  window.localStorage.setItem('grimoire.contentLanguage.v2', JSON.stringify(kept));
+  const fresh = await import(`${www('langdetect.js')}?legacy`);
+  assert.equal(fresh.knownLanguage({ id: 'legacy', words: 500, title: 'Old one' })?.code, 'ja');
+  assert.equal(fresh.knownLanguage({ id: 'legacy', words: 501, title: 'Old one' }), null);
+});
+
 // More books for the page: English, Japanese, Chinese, Spanish, and a sliver of others.
 await addBook('Knight', Array.from({ length: 8 }, () => p(EN.repeat(6))));
 await addBook('Knight 2', Array.from({ length: 8 }, () => p(EN.repeat(6))));

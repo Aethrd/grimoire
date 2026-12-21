@@ -186,8 +186,14 @@ export function sampleIndexes(count, take = SAMPLE_CHAPTERS) {
 }
 
 /* What a book was read as, kept on this phone (it costs a few chapters to
- * learn), with what it was read from: a book with more chapters, or more or
- * fewer words (edited, translated into), is read again. */
+ * learn), with what it was read from: a book with more or fewer words (edited,
+ * translated into, a part added) or another title is read again; any other
+ * book, never -- the page shows it at once, however often it is opened.
+ *
+ * Told by the book's own record alone, the same when kept as when looked up.
+ * It once held the number of chapters too, counted from the chapters when
+ * kept but taken from a field books do not have when looked up: never the
+ * same, so every book was read again every time the page was opened. */
 /* v1 read only a chapter's html, which most books do not keep (an EPUB's chapter
  * is its source until shown): they were all "no text". Read again. */
 const KEPT_KEY = 'grimoire.contentLanguage.v2';
@@ -205,12 +211,15 @@ function keep(id, value) {
     try { globalThis.localStorage?.setItem(KEPT_KEY, JSON.stringify(kept)); } catch { /* full or absent: read again next time */ }
   }, 300);
 }
-const signatureOf = (book, chapters) => `${chapters}:${book.words || 0}:${book.title || ''}`;
+const signatureOf = (book) => `${book.words || 0}:${book.title || ''}`;
 
 /** What a book was last read as, if that still holds -- without reading anything. */
-export function knownLanguage(book, chapters = book?.chapters) {
+export function knownLanguage(book) {
   const was = book?.id != null ? keptAll()[book.id] : null;
-  return was && was.sig === signatureOf(book, chapters ?? 0) ? was.result : null;
+  if (!was) return null;
+  const sig = signatureOf(book);
+  // Kept with a number of chapters in front (as it was): the rest is what counts.
+  return was.sig === sig || was.sig?.replace(/^\d+:/, '') === sig ? was.result : null;
 }
 
 /**
@@ -219,9 +228,9 @@ export function knownLanguage(book, chapters = book?.chapters) {
  * pictures: true }, its words being none.
  */
 export async function bookLanguage(book) {
-  const chapters = await store.chapterCount(book.id);
-  const known = knownLanguage(book, chapters);
+  const known = knownLanguage(book);
   if (known) return known;
+  const chapters = await store.chapterCount(book.id);
   let counts = null;
   for (const index of sampleIndexes(chapters)) {
     let chapter = await store.get('chapters', [book.id, index]);
@@ -237,7 +246,7 @@ export async function bookLanguage(book) {
   }
   const result = languageOfCounts(counts || {});
   if (!result.code && book.pictureBook) result.pictures = true;
-  keep(book.id, { sig: signatureOf(book, chapters), result });
+  keep(book.id, { sig: signatureOf(book), result });
   return result;
 }
 
