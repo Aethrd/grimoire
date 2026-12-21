@@ -85,6 +85,19 @@ await t('a book: read from a few of its chapters -- a Korean novel with an Engli
   assert.deepEqual([(await lang.bookLanguage(comic)).code, (await lang.bookLanguage(comic)).pictures], [null, true]);
 });
 
+await t('a book whose chapters are still their file\u2019s XHTML (most EPUBs, until a chapter is shown) is read from that', async () => {
+  // The bug: only html was read, and an EPUB's chapters keep source -- 845 books of a real shelf came out "No text".
+  const xhtml = (text) => `<?xml version="1.0" encoding="utf-8"?><!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter</title></head><body><p>${text}</p></body></html>`;
+  const id = await store.add('books', { title: 'From an EPUB', fingerprint: 't:epub', addedAt: 99, chapters: 6, words: 9000, lang: 'en' });
+  for (let index = 0; index < 6; index += 1) await store.put('chapters', { bookId: id, index, title: `Ch ${index}`, source: xhtml(KO.repeat(8)), base: 'OEBPS/', words: 1500 });
+  const book = await store.get('books', id);
+  const read = await lang.bookLanguage(book);
+  assert.equal(read.code, 'ko');
+  assert.equal(read.pictures, undefined);
+  await store.del('books', id);
+  for (let index = 0; index < 6; index += 1) await store.del('chapters', [id, index]);
+});
+
 // More books for the page: English, Japanese, Chinese, Spanish, and a sliver of others.
 await addBook('Knight', Array.from({ length: 8 }, () => p(EN.repeat(6))));
 await addBook('Knight 2', Array.from({ length: 8 }, () => p(EN.repeat(6))));

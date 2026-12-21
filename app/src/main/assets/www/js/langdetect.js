@@ -188,7 +188,9 @@ export function sampleIndexes(count, take = SAMPLE_CHAPTERS) {
 /* What a book was read as, kept on this phone (it costs a few chapters to
  * learn), with what it was read from: a book with more chapters, or more or
  * fewer words (edited, translated into), is read again. */
-const KEPT_KEY = 'grimoire.contentLanguage.v1';
+/* v1 read only a chapter's html, which most books do not keep (an EPUB's chapter
+ * is its source until shown): they were all "no text". Read again. */
+const KEPT_KEY = 'grimoire.contentLanguage.v2';
 let kept = null;
 function keptAll() {
   if (kept) return kept;
@@ -226,7 +228,9 @@ export async function bookLanguage(book) {
     // Numbered with gaps (a chapter taken out): the next one there is.
     if (!chapter) [chapter] = await store.chapterBatch(book.id, index, 1);
     if (!chapter) continue;
-    const text = textOfHtml(chapter.html);
+    /* Its html once shown; until then, as most books' chapters are, the file's own
+     * XHTML (source) -- the same words in its markup, which textOfHtml strips. */
+    const text = textOfHtml(chapter.html ?? chapter.source);
     // From the middle of a long chapter: its heading and a note at its top are not it.
     const middle = text.length > SAMPLE_CHARS ? text.slice(Math.floor((text.length - SAMPLE_CHARS) / 2), Math.floor((text.length + SAMPLE_CHARS) / 2)) : text;
     counts = addCounts(counts, countWords(middle));

@@ -2094,7 +2094,7 @@ function languagesBlock(shelf, hidden) {
     for (const book of books) {
       const result = results.get(book.id);
       if (!result) continue;
-      const code = result.code || 'none';
+      const code = result.code || (result.pictures ? 'pictures' : 'none');
       const group = byCode.get(code) || { code, books: 0 };
       group.books += 1;
       byCode.set(code, group);
@@ -2108,11 +2108,11 @@ function languagesBlock(shelf, hidden) {
     if (rest.length <= 1) return sorted.slice(0, kept.length + rest.length);
     return [...kept, { code: 'other', books: rest.reduce((n, g) => n + g.books, 0), members: rest }];
   };
-  const nameOf = (group) => (group.code === 'other' ? 'Other' : group.code === 'none' ? 'No text (pictures)' : langdetect.languageName(group.code));
+  const nameOf = (group) => (group.code === 'other' ? 'Other' : group.code === 'pictures' ? 'No text (pictures)' : group.code === 'none' ? 'No text' : langdetect.languageName(group.code));
   // Slots in order among the languages; "Other" and "No text" a neutral each, never a slot.
   const coloursOf = (list) => {
     let slot = 0;
-    return list.map((g) => (g.code === 'other' ? 'var(--lang-other)' : g.code === 'none' ? 'var(--lang-none)' : `var(--lang-${(slot += 1)})`));
+    return list.map((g) => (g.code === 'other' ? 'var(--lang-other)' : g.code === 'none' || g.code === 'pictures' ? 'var(--lang-none)' : `var(--lang-${(slot += 1)})`));
   };
 
   const draw = () => {
