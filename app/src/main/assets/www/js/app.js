@@ -4843,14 +4843,22 @@ async function wireAnnotations() {
    * selectionchange, which hid the bar -- so the press appeared to do nothing
    * and the bar vanished under the finger. Anything begun inside the bar is
    * the bar being used. */
-  let usingBar = false;
-  el('annotate').addEventListener('pointerdown', () => { usingBar = true; });
-  el('annotate').addEventListener('touchstart', () => { usingBar = true; }, { passive: true });
-  document.addEventListener('pointerup', () => { setTimeout(() => { usingBar = false; }, 0); });
+  /* Ended however the touch ends. It was cleared on pointerup only; a touch on the
+   * bar that the system took over -- a little drag that became a scroll, a hold --
+   * ends in pointercancel instead, and the bar was "in use" from then on: every
+   * selection after it ignored, and a long press in the book brought nothing up,
+   * until the app was closed. And never for more than a moment, whatever is missed. */
+  let usingBarAt = 0;
+  const usingBar = () => usingBarAt && Date.now() - usingBarAt < 1500;
+  const barUsed = () => { usingBarAt = Date.now(); };
+  const barDone = () => { setTimeout(() => { usingBarAt = 0; }, 0); };
+  el('annotate').addEventListener('pointerdown', barUsed);
+  el('annotate').addEventListener('touchstart', barUsed, { passive: true });
+  for (const end of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) document.addEventListener(end, barDone, { passive: true });
 
   document.addEventListener('selectionchange', () => {
     if (current !== 'reader') return;
-    if (usingBar) return;
+    if (usingBar()) return;
     // Typing in the note field selects text too; that is not a passage to
     // mark, and reacting to it would close the bar being typed into.
     if (document.activeElement === noteField) return;

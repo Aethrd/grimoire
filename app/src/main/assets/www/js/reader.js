@@ -672,25 +672,52 @@ function wrapPiecewise(range, mark) {
  * Returns null when there is no selection or it lies outside the text, so a
  * stray tap on the chrome cannot produce a mark over nothing.
  */
+/* The chapter a range is in: the section around it, whichever chapter that is.
+ *
+ * It was the "current" chapter only. Scrolling, two or three chapters are on
+ * the screen at once, and the current one is the one at the top -- so a word
+ * held in the next chapter, below a chapter's end, was in no chapter, and the
+ * press brought nothing: no bar to mark it, nothing to edit. Sometimes, as the
+ * reader went: wherever a chapter's end was on the screen. A range across two
+ * chapters is in neither. */
+function chapterOfRange(range) {
+  const node = range?.commonAncestorContainer;
+  const from = node?.nodeType === 1 ? node : node?.parentElement;
+  const section = from?.closest?.('[data-chapter]');
+  if (!section || !flow.contains(section)) return null;
+  const index = Number(section.dataset.chapter);
+  return Number.isInteger(index) ? { index, section } : null;
+}
+
 export function selectionRange() {
   const selection = window.getSelection?.();
   if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
 
   const range = selection.getRangeAt(0);
-  const section = sectionFor(state.chapterIndex);
-  if (!section || !section.contains(range.commonAncestorContainer)) return null;
+  const within = chapterOfRange(range);
+  if (!within) return null;
+  const { index: chapterIndex, section } = within;
 
   const nodes = textNodes(section);
+  /* A place in the chapter's text. Usually a text node and an offset in it; a
+   * selection grown by its handles can end on an element instead (a paragraph's
+   * edge, either side of a picture), which counted as nowhere -- the characters
+   * before that point counted instead. */
   const at = (node, offset) => {
     const entry = nodes.find((n) => n.node === node);
-    return entry ? entry.start + offset : null;
+    if (entry) return entry.start + offset;
+    if (node?.nodeType !== 1 || !section.contains(node)) return null;
+    const before = document.createRange();
+    before.setStart(section, 0);
+    before.setEnd(node, offset);
+    return before.toString().length;
   };
   const start = at(range.startContainer, range.startOffset);
   const end = at(range.endContainer, range.endOffset);
   if (start === null || end === null || end <= start) return null;
 
   return {
-    chapterIndex: state.chapterIndex,
+    chapterIndex,
     anchor: start,
     end,
     text: selection.toString().replace(/\s+/g, ' ').trim(),
@@ -3296,14 +3323,14 @@ export async function splitMark(mark, { anchor, end }, style, colour, note) {
       text: null,
     }, piece.style, piece.colour, piece.note, { merge: false }));
   }
-  repaintChapter();
+  repaintChapter(mark.chapterIndex);
   return made;
 }
 
 /** Record a highlight over a selection, and show it immediately. */
 export async function addMark(selection, style, colour, note, options = {}) {
   const mark = await storeMark(selection, style, colour, note, options);
-  repaintChapter();
+  repaintChapter(mark.chapterIndex);
   return mark;
 }
 
@@ -3367,13 +3394,17 @@ const shownText = (node) => String(node.textContent || '').replace(/\s+/g, ' ').
 
 /** The paragraph the selection begins in, to edit: what it says, and how to find it again. */
 export function paragraphForEdit() {
-  // A translation on the page is not the book's text: the book is what is edited.
-  if (state.translated === state.chapterIndex) return { translated: true };
   const selection = window.getSelection?.();
   if (!selection?.rangeCount) return null;
   const range = selection.getRangeAt(0);
-  const section = sectionFor(state.chapterIndex);
-  if (!section || !section.contains(range.startContainer)) return null;
+  // The chapter the words are in (chapterOfRange), not only the one at the top.
+  const start = range.cloneRange();
+  start.collapse(true);
+  const within = chapterOfRange(start);
+  if (!within) return null;
+  const { index: chapterIndex, section } = within;
+  // A translation on the page is not the book's text: the book is what is edited.
+  if (state.translated === chapterIndex) return { translated: true };
   const from = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
   const block = from?.closest(EDIT_BLOCKS);
   if (!block || !section.contains(block) || block === section) return null;
@@ -3381,7 +3412,7 @@ export function paragraphForEdit() {
   const text = shownText(block);
   if (!text) return null;
   const blocks = [...section.querySelectorAll(EDIT_BLOCKS)];
-  return { chapterIndex: state.chapterIndex, index: blocks.indexOf(block), text };
+  return { chapterIndex, index: blocks.indexOf(block), text };
 }
 
 /* Each character of a block's text as shown (spaces run together, ends
@@ -3558,10 +3589,11 @@ export async function saveParagraphEdit(target, text) {
   for (let i = changes.length - 1; i >= 0; i -= 1) {
     const [start, end, delta] = changes[i];
     await shiftMarks(chapter.index, start, end, delta);
-    if (state.anchor > end) state.anchor = Math.max(start, state.anchor + delta);
+    // The reader's place moves with the text only when it is in this chapter.
+    if (chapter.index === state.chapterIndex && state.anchor > end) state.anchor = Math.max(start, state.anchor + delta);
   }
   await reloadMarks();
-  repaintChapter();
+  repaintChapter(chapter.index);
   return { changed: true, removed };
 }
 
@@ -3600,7 +3632,7 @@ export async function undoChapterEdits(index = state.chapterIndex) {
   const book = await store.get('books', state.book.id);
   if (book) await store.put('books', { ...book, words: Math.max(0, (book.words || 0) + words - (stored.words || 0)) });
   await reloadMarks();
-  repaintChapter();
+  repaintChapter(chapter.index);
   return true;
 }
 
@@ -3643,11 +3675,12 @@ export async function stepToMark(fromId, delta) {
 /** Remove one, by id. */
 export async function removeMark(id) {
   await store.del('marks', id);
-  for (const [, list] of marksByChapter) {
+  let from = state.chapterIndex;
+  for (const [index, list] of marksByChapter) {
     const at = list.findIndex((m) => m.id === id);
-    if (at !== -1) list.splice(at, 1);
+    if (at !== -1) { list.splice(at, 1); from = index; }
   }
-  repaintChapter();
+  repaintChapter(from);
 }
 
 export const markById = (id) => {
@@ -3663,11 +3696,25 @@ export async function setMarkDensity(density) {
   state.markDensity = density;
   document.body.dataset.marks = density;
   await store.saveSettings({ markDensity: density });
+  // Every chapter on the screen, not only the one at the top.
+  for (const index of isScroll() ? state.loaded.filter((i) => i !== state.chapterIndex) : []) repaintChapter(index);
   repaintChapter();
 }
 
-/** Re-render the open chapter in place, keeping the reader's position. */
-function repaintChapter() {
+/** Re-render a chapter in place (the open one unless said), keeping the reader's position. */
+function repaintChapter(index = state.chapterIndex) {
+  /* Another chapter on the screen (scrolling): its section put back as it is now,
+   * nothing else -- its marks drawn on the same words take no more room, and the
+   * place is the open chapter's, kept as it was. Not on the screen: nothing to do,
+   * it is drawn as it is when it is shown. */
+  if (index !== state.chapterIndex) {
+    const other = state.chapters.find((c) => c.index === index);
+    const there = sectionFor(index);
+    if (!other || !there) return;
+    releaseSection(index);
+    there.replaceWith(chapterSection(other));
+    return;
+  }
   const anchor = state.anchor;
   const chapter = state.chapters.find((c) => c.index === state.chapterIndex);
   if (!chapter) return;

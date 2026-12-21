@@ -884,9 +884,9 @@ t('using the bar does not count as losing the selection', () => {
    * which hid the bar -- so the press appeared to do nothing and the bar
    * vanished under the finger. */
   const app = read('app/src/main/assets/www/js/app.js');
-  assert.match(app, /let usingBar = false/);
-  assert.match(app, /addEventListener\('pointerdown', \(\) => \{ usingBar = true; \}\)/);
-  assert.match(app, /if \(usingBar\) return;/);
+  // (Now a moment from the press, ended by any end of the touch -- see test-select-chapters.)
+  assert.match(app, /el\('annotate'\)\.addEventListener\('pointerdown', barUsed\)/);
+  assert.match(app, /if \(usingBar\(\)\) return;/);
 });
 
 t('a mark can be taken off from the bar that made it', () => {
