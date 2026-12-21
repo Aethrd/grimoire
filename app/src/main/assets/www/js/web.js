@@ -269,12 +269,117 @@ export function drawnInBrowser(url) {
   try {
     const page = new URL(url);
     if (/(^|\.)bookkor\.com$/i.test(page.hostname)) return BOOKKOR_CHAPTER.test(page.pathname);
+    if (NOVELS_TW_HOST.test(page.hostname)) return NOVELS_TW_CHAPTER.test(page.pathname);
     return INOVEL_HOST.test(page.hostname) && /^\/chapters\/[^/]+\/?$/.test(page.pathname);
   } catch { return false; }
 }
 /** The site's placeholder for words still to come, with no chapter beside it. */
 export function stillBroken(url, pageText, storyText) {
   return drawnInBrowser(url) && INOVEL_BROKEN.test(tidy(pageText)) && tidy(storyText).length < INOVEL_CHAPTER_MIN;
+}
+
+/* ── novels.com.tw (繁體小說): its chapters read in the browser ───────────
+ *
+ * www.novels.com.tw sends a chapter's page, to anything but a browser, with
+ * the chapter taken out: where it was, "請前往www.novels.com.tw網站繼續全文閱讀"
+ * (go to the site to read the whole text). Taken as sent, every chapter was
+ * that line -- the book came out with nothing in it. In a browser the page has
+ * the chapter, so its chapters are read in the browser from the first, once
+ * each, as a reader's browser asks for them; a page that still has only the
+ * line is not loaded, asked for again more patiently, never kept.
+ *
+ * A chapter is in two pages or so (…/121473872.html, then …_2.html by
+ * "下一頁"), followed as any chapter in pages is (nextPageOf). Its words are
+ * the page's <article>, with the advertising its script puts among the
+ * paragraphs (MicroAd and others: off-site links, frames) taken out.
+ *
+ * Its book page lists every chapter as sent -- and some more than once: the
+ * twelve latest in a box above, and the first eighty-one twice over, at two
+ * addresses each. Each chapter is kept once (its earliest address), in the
+ * order of its number. This site only; every other is read as it was. */
+const NOVELS_TW_HOST = /(^|\.)novels\.com\.tw$/i;
+const NOVELS_TW_BOOK = /^\/novels\/(no[0-9a-f]+)\/?$/i;
+const NOVELS_TW_CHAPTER = /^\/novels\/(no[0-9a-f]+)\/(\d+)(?:_\d+)?\.html$/i;
+/** "Read the rest on our site": the line a chapter's page has in its place when sent to anything but a browser. */
+export const NOVELS_TW_HIDDEN = /[請请](?:前往|到|移步|訪問|访问).{0,60}?(?:繼續|继续|閱讀|阅读)/;
+const novelsTw = (url, path) => {
+  try {
+    const page = new URL(url);
+    return NOVELS_TW_HOST.test(page.hostname) ? path.exec(page.pathname) : null;
+  } catch { return null; }
+};
+export const novelsTwBook = (url) => novelsTw(url, NOVELS_TW_BOOK)?.[1] || null;
+export const novelsTwChapter = (url) => !!novelsTw(url, NOVELS_TW_CHAPTER);
+
+/** A book page's chapters, each once, by number: [{ url, text }]; and the book's name. */
+export function novelsTwRows(html, pageUrl) {
+  const doc = parseHtml(html);
+  const book = novelsTwBook(pageUrl);
+  const byNumber = new Map();
+  const unnumbered = [];
+  const seen = new Set();   // unnumbered addresses already had
+  for (const anchor of doc.querySelectorAll('a[href]')) {
+    let url;
+    try { url = new URL(anchor.getAttribute('href'), pageUrl); } catch { continue; }
+    url.hash = '';
+    const found = NOVELS_TW_CHAPTER.exec(url.pathname);
+    if (!found || found[1].toLowerCase() !== String(book).toLowerCase() || !NOVELS_TW_HOST.test(url.hostname)) continue;
+    url.search = '';
+    const text = tidy(anchor.textContent);
+    if (!text) continue;
+    const id = Number(found[2]);
+    const number = markedNumber(text);
+    if (number == null) {
+      // A button to a chapter ("開始閱讀") is not one of its own; a prologue or side story is (below).
+      if (!seen.has(url.href) && !unnumbered.some((row) => row.text === text)) unnumbered.push({ url: url.href, text, id });
+      seen.add(url.href);
+      continue;
+    }
+    // Listed twice at two addresses: the earlier one (its first upload).
+    const held = byNumber.get(number);
+    if (!held || id < held.id) byNumber.set(number, { url: url.href, text, id });
+  }
+  const numbered = [...byNumber.entries()].sort((a, b) => a[0] - b[0]).map(([, row]) => row);
+  const taken = new Set(numbered.map((row) => row.url));
+  const rows = [...unnumbered.filter((row) => !taken.has(row.url)).sort((a, b) => a.id - b.id), ...numbered]
+    .map(({ url, text }) => ({ url, text }));
+  const title = tidy(doc.querySelector('h1')?.textContent) || tidy(String(doc.title || '').replace(/^「|」.*$/g, ''));
+  return { rows, title };
+}
+
+async function novelsTwList(address, fetchPage) {
+  const page = await fetchPage(address, { list: true });
+  const got = novelsTwRows(decodePage(await bytesOf(page.blob), page.type), page.url || address);
+  return { links: got.rows.map((row) => ({ ...row, chrome: false, kind: null })), title: got.title, author: '', cover: '' };
+}
+
+/** A chapter page's words: its <article>, without the advertising put among them. Null where there is none. */
+export function novelsTwStory(doc, url) {
+  if (!novelsTwChapter(url)) return null;
+  const article = doc.querySelector('article');
+  if (!article) return null;
+  const story = article.cloneNode(true);
+  for (const node of [...story.querySelectorAll('ins, iframe, script, style, noscript, aside')]) node.remove();
+  // Whatever holds links to other sites (an advert's boxes, "Recommended by …"), and little of its own.
+  for (const anchor of [...story.querySelectorAll('a[href]')]) {
+    let host = '';
+    try { host = new URL(anchor.getAttribute('href'), url).hostname; } catch { /* kept */ }
+    if (!host || NOVELS_TW_HOST.test(host)) continue;
+    let box = anchor;
+    while (box.parentElement && box.parentElement !== story && !/^(P|H[1-6])$/.test(box.parentElement.tagName)) box = box.parentElement;
+    if (box.tagName === 'P') { anchor.remove(); continue; }
+    box.remove();
+  }
+  for (const empty of [...story.querySelectorAll('p, div')]) {
+    if (!tidy(empty.textContent) && !empty.querySelector('img')) empty.remove();
+  }
+  return story;
+}
+
+/** Still the line in place of the chapter: no chapter's worth of words beside it. */
+export function novelsTwHidden(url, storyText) {
+  const text = tidy(storyText);
+  return novelsTwChapter(url) && (!text || (NOVELS_TW_HIDDEN.test(text) && text.length < 300));
 }
 
 /* ── Azure Chronicles: the chapter, not its page ─────────────────────────
@@ -2549,6 +2654,24 @@ export async function findLinks(addresses, {
       }
       continue;
     }
+    // novels.com.tw's book page: each chapter once, by number (see novelsTwList).
+    if (novelsTwBook(address)) {
+      try {
+        onProgress?.(at / addresses.length, address, 1, 0);
+        const got = await novelsTwList(address, fetchPage);
+        for (const link of got.links) {
+          if (seen.has(link.url)) continue;
+          seen.set(link.url, link);
+          links.push(link);
+        }
+        title ||= got.title;
+        pagesRead += 1;
+        if (!got.links.length) failed.push({ address, reason: 'no chapters found on the book page' });
+      } catch (error) {
+        failed.push({ address, reason: error.message || String(error) });
+      }
+      continue;
+    }
     // We Tried TLS's series page: its list as its page asks for it (see wetriedList).
     if (wetriedSeries(address)) {
       try {
@@ -3150,8 +3273,13 @@ export async function readPage(link, index, {
   const heading = postTitle || tidy(titleOf(doc, ''));
   // A chapter a site splits across pages: "下一页" to the rest of it.
   let further = nextPageOf(doc, page.url);
-  const story = (wordpress && wordPressStory(doc)) || azureStory(doc, page.url || link.url) || archiveDbStory(doc, link.url) || findStory(doc);
+  const story = (wordpress && wordPressStory(doc)) || azureStory(doc, page.url || link.url) || archiveDbStory(doc, link.url)
+    || novelsTwStory(doc, page.url || link.url) || findStory(doc);
   stripPageLinks(story);
+  // novels.com.tw's "read the rest on our site" where the chapter should be: not loaded, never kept.
+  if (novelsTwHidden(page.url || link.url, story?.textContent)) {
+    throw notLoadedYet(link.url, heldText || tidy(story?.textContent) || 'the site sent the page without its chapter');
+  }
   // iNovelTranslation's "This chapter is broken" with no chapter beside it: its words not come yet.
   if (drawnInBrowser(link.url)) {
     const shown = doc.body?.cloneNode(true);
@@ -3228,8 +3356,11 @@ export async function readPage(link, index, {
     }
     const nextDoc = parseHtml(decodePage(await bytesOf(next.blob), next.type));
     const then = nextPageOf(nextDoc, next.url);
-    const rest = (isWordPress(nextDoc) && wordPressStory(nextDoc)) || azureStory(nextDoc, next.url || further) || findStory(nextDoc);
+    const rest = (isWordPress(nextDoc) && wordPressStory(nextDoc)) || azureStory(nextDoc, next.url || further)
+      || novelsTwStory(nextDoc, next.url || further) || findStory(nextDoc);
     stripPageLinks(rest);
+    // Its second page sent without its words (novels.com.tw): the chapter not loaded, half of it never kept.
+    if (novelsTwHidden(next.url || further, rest?.textContent)) throw notLoadedYet(link.url, tidy(rest?.textContent));
     // The chapter's heading, repeated on each page, said once.
     const repeat = rest.querySelector('h1, h2, h3');
     if (repeat && heading && tidy(repeat.textContent).startsWith(heading.slice(0, 12))) repeat.remove();

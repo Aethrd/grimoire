@@ -4555,6 +4555,92 @@ await t('OCR takes turns across books, a picture is let go only once ML Kit is d
 });
 
 
+/* ── novels.com.tw: chapters read in the browser, listed once ─────────── */
+
+const TW = 'https://www.novels.com.tw/novels/no7a8bfd4020cbb8ec7c2cb0b851e7f41e93765f0c8fec4378b1eb78cc253b59da/';
+const twLink = (id, n, name = `標題${n}`) => `<li><a href="/novels/no7a8bfd4020cbb8ec7c2cb0b851e7f41e93765f0c8fec4378b1eb78cc253b59da/${id}.html">第${n}章 ${name}</a></li>`;
+/* The book page as sent (2026-12): the twelve latest in a box, then the first
+ * eighty-one at one run of addresses, then every chapter -- the first eighty-one
+ * again at another. */
+const twBook = () => '<html><head><title>「穿越女頻反派：手握十萬大軍的我笑瘋了」分頁版-不白的黑-繁體小說</title></head><body>'
+  + '<h1>穿越女頻反派：手握十萬大軍的我笑瘋了</h1><a href="/author/x/">不白的黑</a>'
+  + `<a href="${TW}121473872.html">開始閱讀</a><a href="javascript:a_catalog();">目錄（233章）</a>`
+  + `<div class="latest"><ul>${Array.from({ length: 12 }, (_, i) => twLink(128631115 - i * 9, 152 - i)).join('')}</ul></div>`
+  + `<div class="catalog"><ul>${Array.from({ length: 81 }, (_, i) => twLink(121473872 + i * 5, i + 1)).join('')}`
+  + `${Array.from({ length: 152 }, (_, i) => (i < 81 ? twLink(121474305 + i * 5, i + 1) : twLink(i >= 140 ? 128631115 - (151 - i) * 9 : 124672171 + i * 4, i + 1))).join('')}</ul></div>`
+  + '<a href="https://www.novels.com.tw/novels/noother/1.html?aid=3">第1章 另一本</a></body></html>';
+const twLine = (n, i) => `顧逸軒在第${n}章的第${i}段裏抬頭看了看遠處的軍帳，心中暗自盤算著接下來該如何應對。`;
+/* A chapter's page as a browser shows it: its <article>, the advertising its script
+ * put among the paragraphs, and "下一頁" to its second page. */
+const twPage = (id, n, half, { last = false } = {}) => `<html><head><title>第${n}章</title></head><body><main>`
+  + `<h1>第${n}章 標題${n}（${half} / 2）</h1><article><p></p>`
+  + Array.from({ length: 12 }, (_, i) => `<p>${twLine(n, i + (half - 1) * 12)}</p>`).join('')
+  + '<div class="ad"><ins><span><iframe src="https://ads.example/x"></iframe></span></ins></div>'
+  + '<div class="logly"><div><a href="https://dsp.logly.co.jp/click?ad=1"><img src="https://img.logly.co.jp/a.jpg"></a>'
+  + '<div><a href="https://dsp.logly.co.jp/click?ad=1">原本按摩就會這樣揉屁股的嗎?</a><a href="https://dsp.logly.co.jp/click?ad=1">PR（AI聊天室）</a></div></div>'
+  + '<a href="https://microad.tw/">Recommended by MicroAd</a></div>'
+  + `<p>${twLine(n, 99 + half)}</p></article>`
+  + `<div class="nav"><a href="${TW}">書頁/目錄</a>${last ? `<a href="${TW}${id + 4}.html">下一章</a>` : `<a href="${TW}${id}_2.html"> 下一頁</a>`}</div>`
+  + '</main></body></html>';
+const twHidden = (n) => `<html><head><title>第${n}章</title></head><body><main><h1>第${n}章 標題${n}（1 / 2）</h1>`
+  + '<article><p>請前往www.novels.com.tw網站繼續全文閱讀</p></article></main></body></html>';
+const twAnswer = (url, html) => ({ url, status: 200, type: 'text/html', rendered: true, blob: new Blob([html], { type: 'text/html' }) });
+
+await t('novels.com.tw: its book page\u2019s chapters, each once -- the latest box and the first 81 listed twice -- in order, by its earliest address', async () => {
+  const got = web.novelsTwRows(twBook(), TW);
+  assert.equal(got.rows.length, 152);
+  assert.equal(got.title, '穿越女頻反派：手握十萬大軍的我笑瘋了');
+  assert.deepEqual(got.rows[0], { url: `${TW}121473872.html`, text: '第1章 標題1' });
+  assert.equal(got.rows[80].url, `${TW}${121473872 + 80 * 5}.html`);
+  assert.equal(got.rows[151].text, '第152章 標題152');
+  assert.equal(new Set(got.rows.map((r) => r.url)).size, 152);
+  assert.ok(!got.rows.some((r) => r.url.includes('noother') || /開始閱讀/.test(r.text)));
+  // Through findLinks: read once, as sent (the list is all there).
+  const asked = [];
+  const found = await web.findLinks([TW], { listGap: 0, fetchPage: async (url, options = {}) => { asked.push({ url, ...options }); return twAnswer(url, twBook()); } });
+  assert.equal(found.links.length, 152);
+  assert.deepEqual(asked.map((a) => [a.url, a.list]), [[TW, true]]);
+  assert.equal(web.likelyChapters(found.links, TW).size, 152);
+});
+
+await t('novels.com.tw: its chapters (and their second pages) are read in the browser from the first; its book page is not', async () => {
+  assert.equal(web.drawnInBrowser(`${TW}121473872.html`), true);
+  assert.equal(web.drawnInBrowser(`${TW}121473872_2.html`), true);
+  assert.equal(web.drawnInBrowser(TW), false);
+  assert.equal(web.drawnInBrowser('https://other.example/novels/no1/121473872.html'), false);
+  const before = window.GrimoireWeb;
+  const calls = [];
+  window.GrimoireWeb = { fetch: (...args) => calls.push(['fetch', ...args]), render: (...args) => calls.push(['render', ...args]), release() {} };
+  const asking = web.download(`${TW}121473872.html`, { textOnly: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(calls.map((c) => [c[0], c[2]]), [['render', `${TW}121473872.html`]]);
+  web.settleWeb(calls[0][1], false, 'stopped');
+  await assert.rejects(asking, /stopped/);
+  window.GrimoireWeb = before;
+});
+
+await t('novels.com.tw: a chapter is its article over both its pages, the advertising left out; a page with only "read the rest on our site" is never kept', async () => {
+  const pages = { [`${TW}121473872.html`]: twPage(121473872, 1, 1), [`${TW}121473872_2.html`]: twPage(121473872, 1, 2, { last: true }) };
+  const fetchPage = async (url) => twAnswer(url, pages[url] || twHidden(9));
+  const read = await web.readPage({ url: `${TW}121473872.html`, text: '第1章 標題1' }, 0, { fetchPage, pictures: false });
+  const html = read.chapter.html;
+  assert.match(html, new RegExp(twLine(1, 0)));
+  assert.match(html, new RegExp(twLine(1, 23)));   // the second page's
+  assert.match(html, new RegExp(twLine(1, 101)));
+  assert.doesNotMatch(html, /按摩|PR（|MicroAd|logly|下一頁|下一章|書頁|iframe/);
+  // Sent without its words: not loaded -- asked for again, never a chapter of that line.
+  await assert.rejects(web.readPage({ url: `${TW}121473876.html`, text: '第2章 標題2' }, 1, {
+    fetchPage: async (url) => twAnswer(url, twHidden(2)), pictures: false,
+  }), (error) => error.notLoaded === true || /not loaded|did not load|請前往/.test(error.message));
+  // Its second page so: the same, not half a chapter kept.
+  const halfHidden = { [`${TW}121473881.html`]: twPage(121473881, 3, 1) };
+  await assert.rejects(web.readPage({ url: `${TW}121473881.html`, text: '第3章 標題3' }, 2, {
+    fetchPage: async (url) => twAnswer(url, halfHidden[url] || twHidden(3)), pictures: false,
+  }), (error) => error.notLoaded === true || /not loaded|did not load|請前往/.test(error.message));
+  // Every other site's article: read as it was.
+  assert.equal(web.novelsTwStory(new DOMParser().parseFromString(twPage(1, 1, 1), 'text/html'), 'https://other.example/novels/no1/1.html'), null);
+});
+
 /* ── ArchiveDB: chapters with no addresses ─────────────────────────────── */
 
 const AD_BOOK = 'https://archivedb.novelpia.workers.dev/read/bk_12858';
