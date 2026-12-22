@@ -3586,14 +3586,17 @@ export async function saveParagraphEdit(target, text) {
     await store.put('books', { ...book, words: Math.max(0, (book.words || 0) + words - wordsBefore), editedAt: record.editedAt });
   }
 
+  // Where the screen is, taken while the text it was measured on is still drawn.
+  const pin = scrollPin(chapter.index);
   for (let i = changes.length - 1; i >= 0; i -= 1) {
     const [start, end, delta] = changes[i];
     await shiftMarks(chapter.index, start, end, delta);
     // The reader's place moves with the text only when it is in this chapter.
     if (chapter.index === state.chapterIndex && state.anchor > end) state.anchor = Math.max(start, state.anchor + delta);
+    if (pin && pin.anchor > end) pin.anchor = Math.max(start, pin.anchor + delta);
   }
   await reloadMarks();
-  repaintChapter(chapter.index);
+  repaintChapter(chapter.index, { pin });
   return { changed: true, removed };
 }
 
@@ -3701,8 +3704,22 @@ export async function setMarkDensity(density) {
   repaintChapter();
 }
 
+/**
+ * Scrolling: the character at the top of the screen in the open chapter, and how
+ * far above the screen's top its line begins -- to put the text back to the pixel
+ * after its chapter is drawn again. Null paged, or when it cannot be measured.
+ */
+function scrollPin(index = state.chapterIndex) {
+  if (!viewport || !isScroll() || index !== state.chapterIndex || !measurable()) return null;
+  const section = sectionFor(index);
+  if (!section) return null;
+  const anchor = scrollAnchor(textNodes(section), viewport.scrollTop);
+  const y = anchorOffset(anchor, index);
+  return y === null ? null : { anchor, gap: viewport.scrollTop - y };
+}
+
 /** Re-render a chapter in place (the open one unless said), keeping the reader's position. */
-function repaintChapter(index = state.chapterIndex) {
+function repaintChapter(index = state.chapterIndex, { pin } = {}) {
   /* Another chapter on the screen (scrolling): its section put back as it is now,
    * nothing else -- its marks drawn on the same words take no more room, and the
    * place is the open chapter's, kept as it was. Not on the screen: nothing to do,
@@ -3718,6 +3735,10 @@ function repaintChapter(index = state.chapterIndex) {
   const anchor = state.anchor;
   const chapter = state.chapters.find((c) => c.index === state.chapterIndex);
   if (!chapter) return;
+  /* Scrolling, the screen kept to the pixel. Shown at the screenful its place
+   * fell in (show), the text jumped back up by as much as a screen at every
+   * edit or mark -- the line being read went down the screen, or off it. */
+  if (pin === undefined) pin = scrollPin(chapter.index);
 
   releaseSection(chapter.index);
   const section = chapterSection(chapter);
@@ -3726,6 +3747,17 @@ function repaintChapter(index = state.chapterIndex) {
   else flow.replaceChildren(section);
 
   relayout();
+  const y = pin ? anchorOffset(pin.anchor, chapter.index) : null;
+  if (y !== null) {
+    viewport.scrollTop = Math.max(0, y + pin.gap);
+    const pages = Number.isFinite(state.pageCount) && state.pageCount > 0 ? state.pageCount : 1;
+    state.page = Math.max(0, Math.min(Math.floor(viewport.scrollTop / viewportHeight()), pages - 1));
+    state.anchor = pin.anchor;
+    holdPlace();
+    save();
+    onChange(state);
+    return;
+  }
   // Repainting in place: the marks changed, the position did not.
   show(pageAtAnchor(anchor, chapter.index) ?? state.page, { animate: false });
 }
