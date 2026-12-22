@@ -2958,6 +2958,9 @@ body.on-page[data-chrome="copy"] .import-progress:not(.open) { display: none; }
   font-variant-numeric: tabular-nums; }
 .queue-slider input[type="range"] { -webkit-appearance: none; appearance: none; width: 100%; min-width: 0;
   height: 28px; margin: 0; background: transparent; touch-action: pan-y; }
+/* Its row takes the touch (swipeSafeSlider): a swipe up the page across it is a scroll, not a setting. */
+.queue-slider { touch-action: pan-y; }
+.queue-slider input[type="range"].swipe-safe { pointer-events: none; }
 .queue-slider input[type="range"]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px;
   background: linear-gradient(to right, var(--accent) var(--filled, 0%), color-mix(in srgb, var(--text) 18%, transparent) var(--filled, 0%)); }
 .queue-slider input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none;

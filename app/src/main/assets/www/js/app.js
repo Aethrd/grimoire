@@ -9480,6 +9480,65 @@ function paintQueueHead() {
   go.disabled = !queueState.running && !webQueue.some((job) => ['queued', 'retry', 'paused'].includes(job.status));
 }
 
+/**
+ * A slider set only on purpose: a drag along it, or a tap on it.
+ *
+ * Left to the browser, a swipe up the page that began on the slider set it to
+ * wherever the finger first came down -- three-quarters across, where a right
+ * thumb scrolls, is 4 of 5 -- and kept it: the queue's "Per site" went to 4 for
+ * no one having touched it. So the slider itself takes no touch; its row does,
+ * and moves it only once a finger has gone sideways (a scroll up or down is let
+ * go to the page), or came down and up without moving. The keys still move it.
+ */
+function swipeSafeSlider(row, range, min, max, moved, set) {
+  range.classList.add('swipe-safe');
+  let touch = null;
+  const valueAt = (x) => {
+    const box = range.getBoundingClientRect();
+    const thumb = 22;   // as drawn (app.css): its middle reaches the ends, not its edges
+    const along = Math.max(0, Math.min(1, (x - box.left - thumb / 2) / Math.max(1, box.width - thumb)));
+    return Math.round(min + along * (max - min));
+  };
+  const moveTo = (n) => {
+    if (String(n) === range.value) return;
+    range.value = String(n);
+    moved();
+  };
+  row.addEventListener('pointerdown', (event) => {
+    if (event.button > 0) return;
+    touch = { id: event.pointerId, x: event.clientX, y: event.clientY, was: range.value, dragging: false };
+  });
+  row.addEventListener('pointermove', (event) => {
+    if (!touch || event.pointerId !== touch.id) return;
+    const dx = event.clientX - touch.x;
+    const dy = event.clientY - touch.y;
+    if (!touch.dragging) {
+      // Up or down first: the page being scrolled, not the slider.
+      if (Math.abs(dy) > 8 && Math.abs(dy) >= Math.abs(dx)) { touch = null; return; }
+      if (Math.abs(dx) <= 8) return;
+      touch.dragging = true;
+      row.classList.add('dragging');
+      try { row.setPointerCapture(event.pointerId); } catch { /* gone */ }
+    }
+    event.preventDefault();
+    moveTo(valueAt(event.clientX));
+  });
+  const end = (event, kept) => {
+    if (!touch || event.pointerId !== touch.id) return;
+    const was = touch;
+    touch = null;
+    row.classList.remove('dragging');
+    if (!kept) {
+      if (was.dragging) { range.value = was.was; moved(); }
+      return;
+    }
+    if (!was.dragging) moveTo(valueAt(event.clientX));   // a tap: there
+    if (range.value !== was.was) set(Number(range.value));
+  };
+  row.addEventListener('pointerup', (event) => end(event, true));
+  row.addEventListener('pointercancel', (event) => end(event, false));
+}
+
 /** The queue on Build's index: each book and what it is doing, the settings all share, start or pause. */
 function paintQueue() {
   const box = el('build-queue');
@@ -9504,7 +9563,8 @@ function paintQueue() {
    * site asked no faster than its delay, so more at once asks no one site more.
    * Two sliders, a row each, with what they are set to beside them. */
   const once = el('build-queue-once');
-  if (once) {
+  // Not drawn again under a finger dragging one of its sliders (it is let go of, and kept, first).
+  if (once && !once.querySelector('.queue-slider.dragging')) {
     once.replaceChildren();
     const slider = (name, max, value, set) => {
       const row = document.createElement('label');
@@ -9526,6 +9586,7 @@ function paintQueue() {
       // Said as it moves; kept once let go.
       range.oninput = () => { shown.textContent = range.value; fill(); };
       range.onchange = () => { const n = Number(range.value); if (n >= 1 && n <= max) set(n); };
+      swipeSafeSlider(row, range, 1, max, range.oninput, (n) => { if (n >= 1 && n <= max) set(n); });
       row.append(label, range, shown);
       once.appendChild(row);
       return range;
