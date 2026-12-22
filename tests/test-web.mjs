@@ -2946,6 +2946,45 @@ await t('a site\'s needs are learned one at a time, a longer wait only once two 
   delete window.GrimoireWeb;
 });
 
+await t('a page saying it could not load the chapter, shown with other sites kept out: asked again soon with everything let in, and the site shown so after', async () => {
+  const asks = [];
+  // marumaru: its chapters' words from a server of another name -- kept out, its page says it could not load them.
+  const failing = '<!doctype html><html><body><header><a href="/">홈</a></header><main><p>회차를 불러오지 못했습니다.</p></main></body></html>';
+  const send = (id, address, body) => {
+    const path = `data:text/html;base64,${Buffer.from(body, 'utf8').toString('base64')}`;
+    setTimeout(() => web.settleWeb(id, true, JSON.stringify({ url: address, status: 200, type: 'text/html', path, rendered: true })), 0);
+  };
+  window.GrimoireWeb = {
+    fetch: (id, address) => send(id, address, SHELL),
+    render: (id, address, ask) => {
+      asks.push(`${new URL(address).pathname} ${ask}`);
+      send(id, address, ask.endsWith('o') ? chapterPage(Number(address.slice(-1))) : failing);
+    },
+    release() {},
+  };
+  await web.download('https://elsewhere-text.example/novel/1/1').catch(() => {});
+  asks.length = 0;
+  const said = [];
+  const links = [1, 2, 3].map((n) => ({ url: `https://elsewhere-text.example/novel/1/${n}`, text: `${n}화` }));
+  // A refusing site's waits made long: were it waited out as one, this would not finish.
+  const parsed = await web.readPages(links, {
+    gap: 0, pictures: false, patience: { retry: 0, refresh: [60 * 60000], backoff: [0, 0] },
+    onProgress: (...args) => said.push(String(args[3] || '')),
+  });
+  assert.equal(parsed.chapters.length, 3, `${asks.join(', ')} | ${parsed.failed.map((f) => f.reason).join('; ')}`);
+  assert.deepEqual(asks.filter((ask) => ask.startsWith('/novel/1/1 ')), ['/novel/1/1 0', '/novel/1/1 0o']);
+  // Learned: the chapters after it (the next, asked for alongside, aside) shown with everything let in from the first.
+  assert.deepEqual(asks.filter((ask) => ask.startsWith('/novel/1/2 ')).at(-1), '/novel/1/2 0o');
+  assert.deepEqual(asks.filter((ask) => ask.startsWith('/novel/1/3 ')), ['/novel/1/3 0o']);
+  assert.ok(!said.some((line) => /the site could not load it/.test(line)), said.join(' | '));
+  assert.equal(web.siteNeedsOf('https://elsewhere-text.example/x').open, true);
+  // Still saying so with everything let in: the site failing, waited out as before.
+  window.GrimoireWeb.render = (id, address, ask) => { asks.push(`${new URL(address).pathname} ${ask}`); send(id, address, failing); };
+  await assert.rejects(web.readPages([{ url: 'https://elsewhere-text.example/novel/1/4', text: '4화' }],
+    { gap: 0, pictures: false, patience: { retry: 0, refresh: [0], backoff: [0, 0] } }), (error) => web.siteFailed(error));
+  delete window.GrimoireWeb;
+});
+
 await t('"too many requests" slows the download down, as long as the site asks', async () => {
   const said = [];
   const starts = [];

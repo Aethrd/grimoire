@@ -844,6 +844,18 @@ export function notLoadedYet(url, held = '') {
    * too often, without saying so. Waited out as "too many requests" is,
    * not asked again seconds later. */
   const line = text.length < 600 && SITE_FAILED_LINE.exec(text);
+  /* But first, if it was shown with other sites kept out: a site whose chapter
+   * comes from a server of another name (marumaru, which only links to text
+   * kept elsewhere) says it could not load it to the app's browser, every time,
+   * while a reader's own browser, keeping nothing out, has it. Asked again with
+   * everything let in -- soon, not after a refusing site's minutes -- and if
+   * that has it, the site is shown so from then on (learnSite). Only if it
+   * still says so is it the site failing. */
+  if (line && !askingWith(url, false).open && hostOf(url)) {
+    trying.set(url, { open: true, wait: askingWith(url, false).wait });
+    return Object.assign(new Error(`its page said “${sample}” with other sites’ scripts kept out — asked again with everything let in`),
+      { notLoaded: true });
+  }
   if (line) {
     // Not a page to wait longer on: the site failed, so its pages are not taught to need more waiting.
     return Object.assign(new Error(`${SITE_FAILED} — its page said “${sample}”`), { notLoaded: true, siteFailed: true });
