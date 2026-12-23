@@ -493,6 +493,8 @@ export async function build({
   let picture = 0;
   let cover = null;
   const failed = [];
+  // Chapters a website would not give, kept as marked placeholders (web.js missingChapter).
+  const missing = [];
 
   /* "Pause & keep": the website being downloaded stops after the chapters
    * under way, and a website not yet begun is not begun -- both kept whole
@@ -636,6 +638,7 @@ export async function build({
       continue;
     }
     if (!cover && parsed.coverBlob) cover = parsed.coverBlob;
+    for (const hole of parsed.missing || []) missing.push({ ...hole, name: part.name });
     /* A website that stopped at a page it would not give: built up to there,
      * and the rest -- that page on -- said, and kept to try again. */
     if (parsed.rest?.length) {
@@ -700,7 +703,7 @@ export async function build({
   delete finished.building;
   await store.put('books', finished);
 
-  return { book: finished, failed };
+  return { book: finished, failed, missing };
 }
 
 /**

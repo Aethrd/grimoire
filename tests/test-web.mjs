@@ -327,10 +327,9 @@ await t('the screen is reached from Build, and only from there', () => {
 
 console.log('into Build');
 
-await t('pages read for Build come in order, and stop at the first that will not come', async () => {
+await t('pages read for Build come in order; one that will not come is a marked hole, and the rest still come', async () => {
   const pictures = [];
-  // The second page is slow, the third missing: what comes before the
-  // missing one is kept whole, and the rest starts there.
+  // The second page is slow, the third missing: the book still comes whole, the missing one marked.
   const slow = async (url) => {
     if (url.endsWith('chapter-2')) await new Promise((r) => setTimeout(r, 30));
     return fakeFetch(url);
@@ -341,31 +340,96 @@ await t('pages read for Build come in order, and stop at the first that will not
     { url: `${SITE}missing`, text: 'Gone' },
     { url: `${SITE}chapter-3`, text: 'Three' },
   ], { fetchPage: slow, gap: 0, patience: { retry: 0, refresh: [0], backoff: [0] }, onImage: (image) => pictures.push(image) });
-  assert.deepEqual(parsed.chapters.map((c) => [c.index, c.title]), [[0, 'One'], [1, 'Two']]);
-  assert.equal(parsed.failed.length, 1);
-  assert.equal(parsed.failed[0].text, 'Gone');
-  // The rest: the page it stopped at, and everything after, in order.
-  assert.deepEqual(parsed.rest.map((l) => l.text), ['Gone', 'Three']);
-  assert.match(parsed.rest[0].reason, /404/);
+  assert.deepEqual(parsed.chapters.map((c) => [c.index, c.title]), [[0, 'One'], [1, 'Two'], [2, 'Gone'], [3, 'Three']]);
+  assert.deepEqual(parsed.failed, []);
+  assert.deepEqual(parsed.rest, []);
+  // Said, not hidden: in the book, and to whoever downloaded it.
+  assert.equal(parsed.missing.length, 1);
+  assert.equal(parsed.missing[0].text, 'Gone');
+  assert.match(parsed.missing[0].reason, /404/);
+  assert.match(parsed.chapters[2].html, /Missing — this chapter could not be downloaded/);
+  assert.match(parsed.chapters[2].html, /Gone: [^<]*404/);
+  assert.equal(parsed.chapters[2].missing, true);
   assert.equal(pictures.length, 1);
   assert.equal(pictures[0].chapterIndex, 1);
   assert.equal(parsed.format, 'WEB');
 });
 
-await t('a page that came after the stop is left for the rest, not kept', async () => {
-  // The first page is the slow one and fails; the second has already come.
-  const late = async (url) => {
-    if (url.endsWith('missing')) { await new Promise((r) => setTimeout(r, 40)); throw new Error('that page does not exist (404)'); }
+await t('one miss never snowballs: three running is the site failing, and it stops there, the rest kept; a site refusing stops at once', async () => {
+  const gone = async (url) => {
+    if (/gone-\d$/.test(url)) { await new Promise((r) => setTimeout(r, 10)); throw new Error('that page does not exist (404)'); }
     return fakeFetch(url);
   };
-  const parsed = await web.readPages([
+  const quick = { retry: 0, refresh: [0], backoff: [0] };
+  // Misses between chapters that came: each a hole, never a stop.
+  const apart = await web.readPages([
     { url: `${SITE}chapter-1`, text: 'One' },
-    { url: `${SITE}missing`, text: 'Gone' },
+    { url: `${SITE}gone-1`, text: 'Gone 1' },
+    { url: `${SITE}chapter-2`, text: 'Two' },
+    { url: `${SITE}gone-2`, text: 'Gone 2' },
+    { url: `${SITE}chapter-3`, text: 'Three' },
+    { url: `${SITE}gone-3`, text: 'Gone 3' },
+  ], { fetchPage: gone, gap: 0, patience: quick });
+  assert.deepEqual(apart.missing.map((m) => m.text), ['Gone 1', 'Gone 2', 'Gone 3']);
+  assert.equal(apart.chapters.length, 6);
+  assert.deepEqual(apart.rest, []);
+  // Three running: stopped at the third, the two before it holes; the rest from there kept.
+  const running = await web.readPages([
+    { url: `${SITE}chapter-1`, text: 'One' },
+    { url: `${SITE}gone-1`, text: 'Gone 1' },
+    { url: `${SITE}gone-2`, text: 'Gone 2' },
+    { url: `${SITE}gone-3`, text: 'Gone 3' },
+    { url: `${SITE}chapter-2`, text: 'Two' },
+  ], { fetchPage: async (url) => {
+    if (/gone-\d$/.test(url)) throw new Error('that page does not exist (404)');
+    if (url.endsWith('chapter-2')) await new Promise((r) => setTimeout(r, 40));
+    return fakeFetch(url);
+  }, gap: 0, patience: quick });
+  assert.deepEqual(running.chapters.map((c) => c.title), ['One', 'Gone 1', 'Gone 2']);
+  assert.deepEqual(running.rest.map((l) => l.text), ['Gone 3', 'Two']);
+  assert.match(running.failed[0].reason, /3 chapters running could not be had/);
+  // The site blocking the connection: no holes made of it -- stopped at once, the rest kept.
+  const shut = await web.readPages([
+    { url: `${SITE}chapter-1`, text: 'One' },
     { url: `${SITE}chapter-2`, text: 'Two' },
     { url: `${SITE}chapter-3`, text: 'Three' },
-  ], { fetchPage: late, gap: 0, patience: { retry: 0, refresh: [0], backoff: [0] } });
-  assert.deepEqual(parsed.chapters.map((c) => c.title), ['One']);
-  assert.deepEqual(parsed.rest.map((l) => l.text), ['Gone', 'Two', 'Three']);
+  ], { fetchPage: async (url) => {
+    if (url.endsWith('chapter-2')) throw new Error('the site has blocked this connection');
+    if (url.endsWith('chapter-3')) await new Promise((r) => setTimeout(r, 40));
+    return fakeFetch(url);
+  }, gap: 0, patience: quick });
+  assert.deepEqual(shut.missing, []);
+  assert.deepEqual(shut.chapters.map((c) => c.title), ['One']);
+  assert.deepEqual(shut.rest.map((l) => l.text), ['Two', 'Three']);
+});
+
+await t('a chapter the site has blank -- its title alone, or its title and "next" -- is kept, plainly marked blank, the same twice', async () => {
+  const blankPage = (extra) => `<html><body><main><article><h2>6화 공허로 향하려는 자들. 完</h2>${extra}</article></main></body></html>`;
+  const quick = { retry: 0, refresh: [0], backoff: [0, 0], cool: 0 };
+  for (const [extra, said] of [['<p>next</p>', /only its title and “next”/], ['', /only its title\)/]]) {
+    const got = await web.readPages([{ url: 'https://blank.example/c/6', text: '6화' }], {
+      gap: 0, pictures: false, patience: quick,
+      fetchPage: async (url) => ({ url, status: 200, type: 'text/html', rendered: true, blob: new Blob([blankPage(extra)], { type: 'text/html' }) }),
+    });
+    assert.deepEqual(got.failed, []);
+    assert.match(got.chapters[0].html, /<strong>\[Blank on the site — this chapter has no text there<\/strong>/);
+    assert.match(got.chapters[0].html, said);
+  }
+  // A heading alone that changes (still loading): never kept as blank -- a "Missing" hole, and said.
+  let turn = 0;
+  const whole = `<html><body><main><article><h2>6화</h2><p>${'그는 길을 따라 걸었다. 밤은 깊었고 바람은 차가웠다. '.repeat(30)}</p></article></main></body></html>`;
+  const loading = await web.readPages([{ url: 'https://blank.example/c/6', text: '6화' }, { url: 'https://blank.example/c/7', text: '7화' }], {
+    gap: 0, pictures: false, patience: { retry: 0, refresh: [0], backoff: [0], cool: 0 },
+    fetchPage: async (url) => ({ url, status: 200, type: 'text/html', rendered: true, blob: new Blob([url.endsWith('/6') ? whole : `<html><body><main><article><h2>7화 ${'.'.repeat(++turn)}</h2></article></main></body></html>`], { type: 'text/html' }) }),
+  });
+  assert.match(loading.missing[0].reason, /had not finished loading/);
+  assert.match(loading.chapters[1].html, /Missing — this chapter could not be downloaded/);
+  assert.doesNotMatch(loading.chapters[1].html, /Blank on the site/);
+  // Nothing but holes is no book: it fails, all of it kept to try again.
+  await assert.rejects(web.readPages([{ url: 'https://blank.example/c/8', text: '8화' }], {
+    gap: 0, pictures: false, patience: { retry: 0, refresh: [0], backoff: [0], cool: 0 },
+    fetchPage: async (url) => ({ url, status: 200, type: 'text/html', rendered: true, blob: new Blob([`<html><body><main><article><h2>8화 ${'.'.repeat(++turn)}</h2></article></main></body></html>`], { type: 'text/html' }) }),
+  }), (error) => /none of its pages could be downloaded — the chapter had not finished loading/.test(error.message) && error.rest.length === 1);
 });
 
 await t('a website is a part in Build, joined with the rest and downloaded when built', async () => {
@@ -381,15 +445,16 @@ await t('a website is a part in Build, joined with the rest and downloaded when 
   part.web.fetchPage = fakeFetch;
   asked.length = 0;
   Object.assign(part.web, { gap: 0, patience: { retry: 0, refresh: [0], backoff: [0] } });
-  const { book, failed } = await build.build({ title: 'Built Lantern' });
+  const { book, failed, missing } = await build.build({ title: 'Built Lantern' });
   assert.ok(asked.includes(`${SITE}chapter-1`), 'nothing was downloaded');
-  assert.equal(book.chapters, 2);
-  assert.equal(failed.length, 1);
-  assert.match(failed[0].name, /The Lantern: the last 1 page/);
-  assert.match(failed[0].reason, /stopped at Gone — .*404/);
-  assert.deepEqual(failed[0].web.links.map((l) => l.text), ['Gone']);
+  // The page the site would not give: a marked hole in its place, said -- the book not cut short there.
+  assert.equal(book.chapters, 3);
+  assert.deepEqual(failed, []);
+  assert.deepEqual(missing.map((m) => [m.name, m.text]), [['The Lantern', 'Gone']]);
+  assert.match(missing[0].reason, /404/);
   const chapters = (await store.byIndex('chapters', 'bookId', book.id)).sort((a, b) => a.index - b.index);
-  assert.deepEqual(chapters.map((c) => c.title), ['One', 'Two']);
+  assert.deepEqual(chapters.map((c) => c.title), ['One', 'Two', 'Gone']);
+  assert.match(chapters[2].html, /Missing — this chapter could not be downloaded/);
   const images = await store.byIndex('images', 'bookId', book.id);
   assert.equal(images.length, 1);
   assert.ok(images[0].href.startsWith('p0/web/'), images[0].href);
@@ -752,14 +817,15 @@ await t('a chapter short the same way twice is kept as the site has it, said so;
   assert.equal(asked.filter((url) => url.endsWith('/c/2')).length, 2);
   assert.equal(asked.filter((url) => url.endsWith('/c/3')).length, 2);
 
-  // Still loading -- different each time -- or blank, or a wait screen: never kept; the download stops there.
+  // Still loading -- different each time -- or a wait screen: never kept; nothing else came, so the download stops there.
   let turn = 0;
   const changing = async (url) => ({ url, blob: new Blob([story(5, `<p>${'.'.repeat(++turn)}</p>`)]), type: 'text/html', rendered: true });
   const only = (n, inner) => web.readPages([{ url: `https://m.example/c/${n}`, text: `${n}화` }],
     { fetchPage: async (url) => ({ url, blob: new Blob([story(n, inner)]), type: 'text/html', rendered: true }), gap: 0, pictures: false, patience: quick });
   await assert.rejects(web.readPages([{ url: 'https://m.example/c/5', text: '5화' }], { fetchPage: changing, gap: 0, pictures: false, patience: quick }),
     /had not finished loading/);
-  await assert.rejects(only(6, ''), /had not finished loading/);
+  // Its title alone, the same each time: a chapter the site has blank -- kept, marked so.
+  assert.match((await only(6, '')).chapters[0].html, /Blank on the site — this chapter has no text there<\/strong> \(only its title\)/);
   await assert.rejects(only(7, '<p>로딩 중...</p>'), /had not finished loading/);
   // The site's page saying it could not load the chapter: never kept, however often; waited out as a slow-down, and it halts the queue's site.
   await assert.rejects(only(8, '<p>불러오지 못했습니다.</p>'), (error) => web.siteFailed(error) && /the site could not load the chapter — its page said “[^”]*불러오지 못했습니다/.test(error.message));
@@ -824,13 +890,13 @@ await t('a page having a bad moment is asked for again, patiently, before anythi
     { fetchPage: flaky, gap: 0, patience: { retry: 0, refresh: [0], backoff: [1, 1, 1, 1, 1] } });
   assert.equal(parsed.chapters.length, 3);
   assert.equal(parsed.rest.length, 0);
-  // A page that is not there is not asked for a minute: one more try, then stop.
+  // A page that is not there is not asked for a minute: one more try, then a marked hole.
   tries.clear();
   const missing = await web.readPages([{ url: `${SITE}chapter-1`, text: 'One' }, { url: `${SITE}nope`, text: 'Gone' }],
     { fetchPage: async (url) => { tries.set(url, (tries.get(url) || 0) + 1); return fakeFetch(url); },
       gap: 0, patience: { retry: 0, refresh: [0], backoff: [1, 1, 1, 1, 1] } });
   assert.equal(tries.get(`${SITE}nope`), 2);
-  assert.match(missing.failed[0].reason, /404.*tried 2 times/);
+  assert.match(missing.missing[0].reason, /404.*tried 2 times/);
 });
 
 await t('a try cut short by the app going off screen does not count', async () => {
@@ -4688,8 +4754,9 @@ const adLine = (n, i) => `발렌은 ${n}화의 ${i}번째 줄에서 천천히 �
 /* The reader as it is drawn (2026-12): its contents drawer empty until opened, a row
  * per chapter (place, name, a count of illustrations), and the chapter on show in an
  * article that opens "Chapter <n> of <all>". */
-const adArticle = (n, all) => `<article><div class="meta">Chapter ${n} of ${all} · ~7 min</div><h2>${n}화</h2><div class="body">`
+const adArticleOf = (n, all) => `<article><div class="meta">Chapter ${n} of ${all} · ~7 min</div><h2>${n}화</h2><div class="body">`
   + `<p>0${n}화</p>${Array.from({ length: 30 }, (_, i) => `<p>${adLine(n, i)}</p>`).join('')}</div></article>`;
+const adArticle = adArticleOf;
 const adRow = (n, on) => `<div role="option" aria-selected="${on}"><span>${n}</span><span>${n}화</span><span aria-label="0 illustrations"><svg></svg>0</span></div>`;
 const adPage = (shown, all, open = false) => `<!DOCTYPE html><html><head><title>${shown}화 · ${AD_TITLE}</title></head><body>`
   + `<div role="dialog" aria-label="Contents"><h2>Contents</h2><div role="listbox" aria-label="Chapter list">`
@@ -4699,7 +4766,7 @@ const adPage = (shown, all, open = false) => `<!DOCTYPE html><html><head><title>
   + `<div>Chapter ${shown} of ${all}: ${shown}화</div></body></html>`;
 
 /** The reader, alive: its drawer filled when opened, a row tapped swapping its chapter in a moment later. */
-async function adReader(shown, all) {
+async function adReader(shown, all, adArticle = adArticleOf) {
   const { JSDOM } = await import('jsdom');
   const dom = new JSDOM(adPage(shown, all), { runScripts: 'outside-only', url: AD_BOOK });
   const w = dom.window;
@@ -4772,6 +4839,46 @@ await t('ArchiveDB: a chapter is read by its row -- contents opened, that row ta
   assert.deepEqual(got.rows[537], { url: `${AD_BOOK}#grimoire-row=538`, text: '538화' });
   assert.equal(got.title, AD_TITLE);
   list.w.close();
+});
+
+await t('ArchiveDB: a chapter the site has next to empty is taken as it is, not waited on for ever; a list changed since queuing is said, never kept under the wrong names', async () => {
+  // 6화 of 레벨업하는 무신님 (2026-12): its heading and "next", nothing more.
+  const nearlyEmpty = (n, all) => (n === 6
+    ? `<article><div class="meta">Chapter 6 of ${all} · ~1 min</div><h2>6화 공허로 향하려는 자들. 完</h2><div class="body"><p>next</p></div></article>`
+    : adArticleOf(n, all));
+  const r = await adReader(5, 622, nearlyEmpty);
+  // Waited for a little longer than a whole one -- then taken, not tapped again and again.
+  assert.equal(await adStep(r.w, 6), 'done');
+  assert.deepEqual(r.pressed, ['open', 6]);
+  assert.equal(r.w.document.querySelector('#grimoire-kept').getAttribute('data-grimoire-row'), '6');
+  // Read twice the same: kept as the site has it, and said to be short.
+  const page = r.w.document.documentElement.outerHTML;
+  r.w.close();
+  const quick = { retry: 0, refresh: [0], backoff: [0, 0], cool: 0 };
+  const got = await web.readPages([{ url: `${AD_BOOK}#grimoire-row=6`, text: '6화 공허로 향하려는 자들. 完' }], {
+    gap: 0, pictures: false, patience: quick,
+    fetchPage: async (url) => ({ url, status: 200, type: 'text/html', rendered: true, blob: new Blob([page], { type: 'text/html' }) }),
+  });
+  assert.deepEqual(got.failed, []);
+  assert.match(got.chapters[0].html, /공허로 향하려는 자들/);
+  assert.match(got.chapters[0].html, /Blank on the site — this chapter has no text there<\/strong> \(only its title and “next”\)/);
+  // Still loading -- no heading yet, nothing else: waited on, as before.
+  const loading = await adReader(5, 622, (n, all) => (n === 6 ? `<article><div>Chapter 6 of ${all} · ~1 min</div></article>` : adArticleOf(n, all)));
+  assert.equal(await adStep(loading.w, 6), 'timeout');
+  loading.w.close();
+
+  // The site's list changed since queuing: row 6 now shows 7화 -- never kept as 6화.
+  const shifted = adPage(6, 622, true).replace('<h2>6화</h2>', '<h2>7화 수행자</h2>');
+  await assert.rejects(web.readPage({ url: `${AD_BOOK}#grimoire-row=6`, text: '6화 공허로 향하려는 자들. 完' }, 5, {
+    pictures: false,
+    fetchPage: async (url) => ({ url, status: 200, type: 'text/html', rendered: true, blob: new Blob([shifted], { type: 'text/html' }) }),
+  }), /list of chapters has changed since this book was queued — row 6 is now 7화, not 6화/);
+  // Queued under a name with no number (the list as it is now: "6 Those Heading…"): read by its row.
+  const read = await web.readPage({ url: `${AD_BOOK}#grimoire-row=6`, text: 'Those Heading Into the Void — End' }, 5, {
+    pictures: false,
+    fetchPage: async (url) => ({ url, status: 200, type: 'text/html', rendered: true, blob: new Blob([adPage(6, 622, true)], { type: 'text/html' }) }),
+  });
+  assert.match(read.chapter.html, new RegExp(adLine(6, 2)));
 });
 
 await t('ArchiveDB: its list is the reader’s drawer, read in the browser with the step; its chapters are their articles, a wrong one asked for again', async () => {

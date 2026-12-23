@@ -620,11 +620,16 @@ export function archiveDbStep(row) {
     // Not on show: its row tapped -- again after 6 s with nothing, three times at most.
     + "if(!A){if(S.tapped<3&&(!S.tappedAt||Date.now()-S.tappedAt>6000)){S.tapped++;S.tappedAt=Date.now();R[N-1].click();}return 'wait';}"
     + "var len=(A.textContent||'').replace(/\\s+/g,'').length;"
-    + "if(len<60){S.last=-1;S.same=0;return 'wait';}"
+    /* Short: still coming, most likely -- but some chapters the site has are next to
+     * empty (6화 of 레벨업하는 무신님: its title and "next"). Shown with its heading and
+     * the same for ~4.5 s, it is taken as the site has it; the reading after says it
+     * came out short (and asks again first). Waited for here, it was tapped three
+     * times and failed every try, and the book stopped there. */
+    + "var short=len<60;if(short&&!A.querySelector('h1,h2,h3')){S.last=-1;S.same=0;return 'wait';}"
     + "if(len===S.last){S.same++;}else{S.last=len;S.same=0;}"
     /* Done: a copy of it kept beside the page (#grimoire-kept, outside the reader's own),
      * so that whatever the reader shows next, this chapter is what is taken. */
-    + "if(S.same<2)return 'wait';"
+    + "if(S.same<(short?15:2))return 'wait';"
     + "var K=document.getElementById('grimoire-kept');if(!K){K=document.createElement('div');K.id='grimoire-kept';document.body.appendChild(K);}"
     + "K.setAttribute('data-grimoire-row',String(N));K.innerHTML='';K.appendChild(A.cloneNode(true));return 'done';"
     + "}catch(e){return 'wait';}})()";
@@ -2209,6 +2214,30 @@ export function placeholderChapter(link, index) {
   return { chapter, chapters: [chapter], images: [], lang: null };
 }
 
+/**
+ * A chapter that could not be had, however often it was asked for: its place
+ * kept, said plainly to be missing and why, so the rest of the book still comes.
+ */
+export function missingChapter(link, index, reason) {
+  const name = link.text || `Chapter ${index + 1}`;
+  const html = '<div class="placeholder-chapter missing-chapter"><p><strong>Missing — this chapter could not be downloaded.</strong></p>'
+    + `<p>${escapeHtml(name)}: ${escapeHtml(String(reason || 'it could not be read'))}.</p>`
+    + '<p>The download went on without it; its place is kept here so the chapters after it line up. '
+    + 'Downloading the book again later may fill it in.</p></div>';
+  const chapter = { index, title: name, fromToc: true, html, words: 0, placeholder: true, missing: true };
+  return { chapter, chapters: [chapter], images: [], lang: null };
+}
+
+/* Misses that stop a download rather than leave a hole: the site refusing, or
+ * blocking, or asking to slow down or be checked; the phone offline; a list that
+ * no longer matches the book's. Each of these would make every chapter after it
+ * a hole as well -- one miss become hundreds. */
+const haltsDownload = (error) => blocked(error) || scrambled(error) || accessCheck(error) || siteFailed(error)
+  || tooMany(error) || wantsCheck(error) || connectionTrouble(error)
+  || /list of chapters has changed|turned the request away|\b40[13]\b|forbidden|unauthori[sz]ed|sign(?:ed)? in/i.test(String(error?.message || error || ''));
+/** Chapters missed one after another before it is taken for the site failing, not the chapter. */
+export const MISS_RUN_MAX = 3;
+
 export function chapterKind(text) {
   // Its number read in plain figures ("第十⑨章" is 19), the name left as it is.
   const name = plainNumerals(text);
@@ -3288,6 +3317,19 @@ export async function readPage(link, index, {
   const story = (wordpress && wordPressStory(doc)) || azureStory(doc, page.url || link.url) || archiveDbStory(doc, link.url)
     || novelsTwStory(doc, page.url || link.url) || findStory(doc);
   stripPageLinks(story);
+  /* ArchiveDB: a chapter is its row's place in the reader's list. If the list has
+   * changed since the book was queued (a chapter taken out or put in), row 6 is no
+   * longer 6화, and every chapter after would be kept under another's name. Its
+   * heading's number against the name it was queued under: told, never kept. */
+  // (Only its own article: another chapter still on show is "not loaded yet", below.)
+  const archived = archiveDbRow(link.url) ? archiveDbStory(doc, link.url) : null;
+  if (archived) {
+    const queued = markedNumber(link.text || '');
+    const shown = markedNumber(tidy(archived.querySelector('h1, h2, h3')?.textContent));
+    if (queued != null && shown != null && queued !== shown) {
+      throw new Error(`the site's list of chapters has changed since this book was queued — row ${archiveDbRow(link.url)} is now ${shown}화, not ${queued}화; add the book again for its list as it is now`);
+    }
+  }
   // novels.com.tw's "read the rest on our site" where the chapter should be: not loaded, never kept.
   if (novelsTwHidden(page.url || link.url, story?.textContent)) {
     throw notLoadedYet(link.url, heldText || tidy(story?.textContent) || 'the site sent the page without its chapter');
@@ -3324,13 +3366,24 @@ export async function readPage(link, index, {
     for (const heading of bare?.querySelectorAll('h1, h2, h3, h4') || []) heading.remove();
     const said = tidy(bare?.textContent);
     // Nor a page saying it could not load the chapter, however often it says so.
-    const thin = story && (said || drawn) && !waitScreen(story.innerHTML) && !(said.length < 600 && SITE_FAILED_LINE.test(said)) ? `${words.length}|${drawn}|${words.slice(0, 80)}` : '';
+    /* Its heading alone, or the heading and a word ("next"), the same each time it is
+     * read, is a chapter the site has blank: kept as a placeholder, said so plainly,
+     * and the rest of the book comes. (Once it was never kept, and the book stopped there.) */
+    const thin = story && (words || drawn) && !waitScreen(story.innerHTML) && !(said.length < 600 && SITE_FAILED_LINE.test(said)) ? `${words.length}|${drawn}|${words.slice(0, 80)}` : '';
     if (!thin || thin !== thinAs) throw Object.assign(notLoadedYet(link.url, heldText), thin ? { thin } : {});
+    // Nothing beside its title but a stray word -- "next", "다음" -- not a notice, however short.
+    const blank = !drawn && (said.length <= 6 || /^(?:next|prev(?:ious)?|다음\s*화?|이전\s*화?|下一[章页頁]|上一[章页頁])$/i.test(said));
     const note = doc.createElement('p');
-    note.className = 'thin-chapter';
-    note.textContent = `[This chapter came out very short — ${words.length} character${words.length === 1 ? '' : 's'}`
-      + (drawn ? ` and ${drawn} picture${drawn === 1 ? '' : 's'}${pictures ? '' : ', not downloaded with pictures off'}` : '')
-      + ' — the same each time it was read, so it is kept as the site gave it.]';
+    note.className = blank ? 'thin-chapter blank-chapter' : 'thin-chapter';
+    if (blank) {
+      note.innerHTML = '<strong>[Blank on the site — this chapter has no text there</strong>'
+        + `${said ? ` (only its title and “${escapeHtml(said)}”)` : ' (only its title)'}. `
+        + 'It came out the same each time it was read, so it is kept as a placeholder and the rest of the book was downloaded.]';
+    } else {
+      note.textContent = `[This chapter came out very short — ${words.length} character${words.length === 1 ? '' : 's'}`
+        + (drawn ? ` and ${drawn} picture${drawn === 1 ? '' : 's'}${pictures ? '' : ', not downloaded with pictures off'}` : '')
+        + ' — the same each time it was read, so it is kept as the site gave it.]';
+    }
     story.appendChild(note);
   }
   /* A rendered page that opens with another chapter than the one asked for
@@ -4157,6 +4210,8 @@ export async function readPages(links, {
     throw Object.assign(lastError || new Error('could not be read'), { tries: tries + 1 });
   };
 
+  let missRun = 0;          // chapters missed one after another, lately
+  const missing = [];      // the holes left: { at, url, text, reason }
   const worker = async () => {
     while (next < stopAt) {
       if (pausing()) { pauseAt(next); break; }
@@ -4186,16 +4241,35 @@ export async function readPages(links, {
           if (last) throw last;
         }
       } catch (error) {
+        /* One chapter the site will not give -- empty there, gone, never shown --
+         * is a hole in the book, said to be one, and the rest still comes: it no
+         * longer stops everything after it. But a site refusing, or the phone
+         * offline, or the same miss three chapters running, is not one chapter:
+         * there it stops, as before, the rest kept to carry on with. */
+        const tried = error?.tries > 1 ? ` (tried ${error.tries} times)` : '';
+        if (!error?.paused && at < stopAt && !haltsDownload(error) && missRun + 1 < MISS_RUN_MAX) {
+          missRun += 1;
+          const reason = `${error.message || 'could not be read'}${tried}`;
+          missing.push({ at, url: link.url, text: link.text, reason });
+          got = missingChapter(link, at, reason);
+          waiting[at] = got;
+          settled += 1;
+          if (stats) stats.chapters = settled;
+          onProgress?.(Math.min(1, settled / links.length), Math.min(settled, links.length), links.length);
+          await handOn();
+          continue;
+        }
         // The earliest page to fail is where it stops; a later one that
         // fails meanwhile is part of the rest anyway.
         if (error?.paused) pauseAt(at);
         else if (at < stopAt) {
           stopAt = at;
-          const tried = error.tries > 1 ? ` (tried ${error.tries} times)` : '';
-          stopped = { at, url: link.url, text: link.text, reason: `${error.message || 'could not be read'}${tried}` };
+          const run = missRun + 1 >= MISS_RUN_MAX && !haltsDownload(error) ? ` — ${MISS_RUN_MAX} chapters running could not be had, so the site, not the chapter, is taken to be failing` : '';
+          stopped = { at, url: link.url, text: link.text, reason: `${error.message || 'could not be read'}${tried}${run}` };
         }
         got = false;
       }
+      if (got && !isPlaceholder(link)) missRun = 0;
       // Past the stop, a page that came is left for the rest, not kept.
       waiting[at] = at < stopAt ? got : null;
       settled += 1;
@@ -4214,18 +4288,25 @@ export async function readPages(links, {
   await handOn();
   await unpark();
 
+  /* Nothing but holes is no book: none of it came, said with why, and all of it
+   * kept to try again -- as when it stopped at the first. */
+  const none = !chapters.some((chapter) => !chapter.placeholder);
+  if (none && !stopped && missing.length) {
+    stopAt = 0;
+    stopped = { ...missing[0], at: 0 };
+  }
   const failed = stopped ? [stopped] : [];
   const rest = stopped
     ? links.slice(stopAt).map(({ url, text, alts, placeholder }, n) => ({ url, text, ...(alts?.length ? { alts } : {}), ...(placeholder != null ? { placeholder } : {}), ...(n === 0 ? { reason: stopped.reason } : {}) }))
     : [];
-  if (!chapters.length) {
+  if (!chapters.length || none) {
     const why = stopped?.reason;
     // With the pages, so they can be tried again as they are.
     throw Object.assign(new Error(`none of its pages could be downloaded${why ? ` — ${why}` : ''}`), { failed, rest });
   }
   return {
     title, author: author || null, lang, format: 'WEB',
-    chapters, images: [], imageCount, words, coverBlob: cover, failed, rest,
+    chapters, images: [], imageCount, words, coverBlob: cover, failed, rest, missing,
   };
 }
 

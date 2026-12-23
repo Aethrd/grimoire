@@ -440,6 +440,10 @@ section.block > h2 { margin-top: 18px; }
 /* Any move that is not a page turn -- a re-flow, a chapter load, a scrub --
    jumps rather than slides. Sliding to an arbitrary page looks like a fault. */
 .page-flow.no-motion { transition: none; }
+/* A chapter the site had blank, or one that could not be had: a marked box, not prose (web.js). */
+.page-flow .placeholder-chapter, .page-flow .blank-chapter {
+  border: 1px dashed currentColor; border-radius: 8px; padding: 0.8em 1em; opacity: 0.85; text-indent: 0;
+}
 
 .page-flow.scrolling {
   height: auto;

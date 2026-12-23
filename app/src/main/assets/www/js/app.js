@@ -9014,6 +9014,15 @@ async function checkSavedBooks() {
 }
 
 /** One book of the queue, built on its own: carried on from the book so far, if there is one. */
+/** Chapters a site would not give, kept in the book as marked placeholders: said, briefly. */
+function missingSaid(title, missing) {
+  if (!missing?.length) return '';
+  const names = missing.slice(0, 3).map((hole) => hole.text || `chapter ${hole.at + 1}`).join(', ');
+  const more = missing.length > 3 ? ` and ${missing.length - 3} more` : '';
+  return `${title ? `“${title}”: ` : ''}${missing.length} chapter${missing.length === 1 ? '' : 's'} could not be had (${names}${more}) — `
+    + `marked “Missing” in the book; the rest downloaded`;
+}
+
 async function runJob(job) {
   const under = { pausing: false, finish: progress.start(job.name), run: null, startedAt: Date.now() };
   delete job.repointed;
@@ -9082,7 +9091,7 @@ async function runJob(job) {
         at: -1, total: undefined, done: undefined, parts: parts.length, samples: [], shown: null, startedAt: Date.now(),
         delays: parts.map((p) => (p.web ? { gap: p.web.gap, jitter: p.web.jitter, chapters: p.web.links.length } : null)),
       };
-      const { book, failed } = await build.build({
+      const { book, failed, missing = [] } = await build.build({
         parts, tag: job.id, title: before ? library.displayTitle(before) : job.name,
         author: job.author || undefined, cover: chosen, shouldPause: () => under.pausing,
         folder: job.folder || null,
@@ -9107,6 +9116,8 @@ async function runJob(job) {
       outcome = {
         rest, reason: failed[0]?.reason || '',
         paused: failed.length > 0 && failed.every((each) => each.paused),
+        // Holes said, not hidden: the book came, with these marked in it as missing.
+        said: missingSaid(library.displayTitle(book), missing),
       };
     }
   } catch (error) {
@@ -10529,7 +10540,7 @@ function wireWorkshop() {
     paintBuildFoot();
     try { window.GrimoireNative?.buildRunning?.(true); } catch { /* not in the app */ }
     try {
-      const { book, failed } = await build.build({
+      const { book, failed, missing = [] } = await build.build({
         shouldPause: () => !!buildRun?.pausing,
         title: el('build-title').value.trim() || undefined,
         author: el('build-author').value.trim() || undefined,
@@ -10620,7 +10631,7 @@ function wireWorkshop() {
         ? `Paused — built “${book.title}” with ${book.chapters} chapters${filed}. The other ${left} are kept in Build: “Carry on” adds them to the end.`
         : failed.length
         ? `Built “${book.title}” — ${book.chapters} chapters${filed} · skipped ${failed[0].name}${failed.length > 1 ? ` and ${failed.length - 1} more` : ''}: ${failed[0].reason}${later}`
-        : `Built “${book.title}” — ${book.chapters} chapters${filed}`, 8000, { kind: 'done' }));
+        : `Built “${book.title}” — ${book.chapters} chapters${filed}${missing.length ? ` · ${missingSaid('', missing)}` : ''}`, 8000, { kind: 'done' }));
       /* Straight into the book that was just made, not out to the shelf to
        * go looking for it. */
       /* Only if Build is still what is on screen. Gone off to read, or to
