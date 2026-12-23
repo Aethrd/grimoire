@@ -2515,6 +2515,16 @@ await t('Build shows the first book\'s cover, and offers every picture in every 
   }
 });
 
+await t('Details counts a book\u2019s chapters, whatever its record says, and keeps the count', async () => {
+  const app = fs.readFileSync(new URL('../app/src/main/assets/www/js/app.js', import.meta.url), 'utf8');
+  const details = app.slice(app.indexOf('async function openDetails'), app.indexOf('async function folderPicker'));
+  // Split, joined, translated and web-made books carry no chapterCount (or a stale "chapters"): counted.
+  assert.match(details, /store\.chapterCount\(book\.id\)\.then\(async \(count\) => \{/);
+  assert.match(details, /shown\.textContent = count\.toLocaleString\(\);/);
+  assert.match(details, /await store\.put\('books', \{ \.\.\.held, chapterCount: count \}\);/);
+  assert.doesNotMatch(details, /\['Chapters', book\.chapterCount \?\? '—'\]/);
+});
+
 await t('a book or bundle takes its cover from any of its pictures, in Details', async () => {
   const app = fs.readFileSync(new URL('../app/src/main/assets/www/js/app.js', import.meta.url), 'utf8');
   const details = app.slice(app.indexOf('async function openDetails'), app.indexOf('async function folderPicker'));

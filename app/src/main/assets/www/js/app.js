@@ -1464,7 +1464,7 @@ async function openDetails(tapped, { editions = [] } = {}) {
   const bytes = book.words ? `${book.words.toLocaleString()} words` : '—';
   for (const [label, value] of [
     ['Format', book.format || '—'],
-    ['Chapters', book.chapterCount ?? '—'],
+    ['Chapters', book.chapterCount ?? book.chapters ?? '…'],
     ['Length', bytes],
     ['Images', book.imageCount ?? 0],
     ['Added', book.addedAt ? new Date(book.addedAt).toLocaleDateString() : '—'],
@@ -1472,9 +1472,27 @@ async function openDetails(tapped, { editions = [] } = {}) {
   ]) {
     const cell = document.createElement('div');
     cell.innerHTML = `<b>${label}</b><small>${escapeText(String(value))}</small>`;
+    if (label === 'Chapters') cell.classList.add('fact-chapters');
     facts.appendChild(cell);
   }
   body.appendChild(facts);
+  /* Chapters: counted, not taken from the record. Imports wrote chapterCount;
+   * a book split, joined, translated or made from the web wrote "chapters" or
+   * nothing, and taking chapters out changed neither -- so the cell was blank,
+   * or wrong. The count of its chapters is the answer, and is put on the
+   * record for the shelf's other uses of it. */
+  store.chapterCount(book.id).then(async (count) => {
+    const shown = facts.querySelector('.fact-chapters small');
+    if (shown) shown.textContent = count.toLocaleString();
+    if (book.chapterCount === count) return;
+    const held = await store.get('books', book.id);
+    if (!held || held.chapterCount === count) return;
+    await store.put('books', { ...held, chapterCount: count });
+    book.chapterCount = count;
+  }).catch(() => {
+    const shown = facts.querySelector('.fact-chapters small');
+    if (shown && shown.textContent === '…') shown.textContent = '—';
+  });
 
   let newCover;   // undefined = unchanged, null = cleared, Blob = replaced
 
