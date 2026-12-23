@@ -4809,6 +4809,17 @@ async function wireAnnotations() {
 
   el('annotate-save').onclick = () => save(noteField.value.trim() || null);
 
+  /* One sheet, two ways: a paragraph's words to change, or a chapter's text to paste in. */
+  const editSheetAs = (kind) => {
+    const chapter = kind === 'chapter';
+    el('edit-sheet').querySelector('.eyebrow').textContent = chapter ? 'Paste chapter text' : 'Edit paragraph';
+    el('edit-note').textContent = chapter
+      ? 'Paste the whole chapter here: each line becomes a paragraph. Saved in the book itself, in place of the placeholder; “Undo chapter’s edits” puts the placeholder back.'
+      : 'Saved in the book itself: the exported book has it too. Empty it to remove the paragraph.';
+    el('edit-text').rows = chapter ? 14 : 8;
+    el('edit-text').placeholder = chapter ? 'Paste the chapter’s text…' : '';
+  };
+
   /* Edit: the paragraph the selection is in, changed in the book itself (reader.
    * saveParagraphEdit) -- so the export, a search and a backup all have it as fixed. */
   let editing = null;
@@ -4819,6 +4830,7 @@ async function wireAnnotations() {
     editing = target;
     window.getSelection?.().removeAllRanges();
     hideAnnotateBar();
+    editSheetAs('paragraph');
     el('edit-text').value = target.text;
     el('edit-undo').hidden = !reader.chapterEdited(target.chapterIndex);
     el('edit-sheet').hidden = false;
@@ -4828,6 +4840,20 @@ async function wireAnnotations() {
   el('edit-save').onclick = async () => {
     if (!editing) return;
     const target = editing;
+    // A whole chapter's text, pasted where it had none (openPasteChapter).
+    if (target.paste) {
+      const text = el('edit-text').value;
+      const words = await reader.pasteChapterText(target.chapterIndex, text).catch((error) => {
+        console.warn('paste failed', error);
+        return undefined;
+      });
+      if (words === null) { toast('Paste the chapter’s text first.', 3000); return; }
+      el('edit-sheet').hidden = true;
+      editing = null;
+      if (words === undefined) { toast('The text could not be saved. Nothing was changed.', 4000, { kind: 'failed' }); return; }
+      toast(`Chapter text saved in the book — ${words.toLocaleString()} word${words === 1 ? '' : 's'}`, 3000, { kind: 'done' });
+      return;
+    }
     const result = await reader.saveParagraphEdit(target, el('edit-text').value).catch((error) => {
       console.warn('edit failed', error);
       return null;
@@ -4837,6 +4863,17 @@ async function wireAnnotations() {
     if (!result) { toast('That paragraph could not be found again. Nothing was changed.', 4000, { kind: 'failed' }); return; }
     if (!result.changed) return;
     toast(result.removed ? 'Paragraph removed — saved in the book' : 'Edit saved in the book', 2600, { kind: 'done' });
+  };
+  /* "Paste this chapter's text", on a chapter that has none to select (reader.awaitsText):
+   * the same sheet, empty, for the whole chapter. */
+  openPasteChapter = (index) => {
+    editing = { paste: true, chapterIndex: index };
+    hideAnnotateBar();
+    editSheetAs('chapter');
+    el('edit-text').value = '';
+    el('edit-undo').hidden = !reader.chapterEdited(index);
+    el('edit-sheet').hidden = false;
+    setTimeout(() => el('edit-text').focus(), 50);
   };
   el('edit-undo').onclick = async () => {
     const index = editing?.chapterIndex;
@@ -9023,6 +9060,9 @@ function missingSaid(title, missing) {
     + `marked “Missing” in the book; the rest downloaded`;
 }
 
+/** Set where the edit sheet is wired: opens it to paste a chapter's text (reader's onPasteChapter). */
+let openPasteChapter = () => {};
+
 async function runJob(job) {
   const under = { pausing: false, finish: progress.start(job.name), run: null, startedAt: Date.now() };
   delete job.repointed;
@@ -10686,7 +10726,7 @@ function wireWorkshop() {
 }
 
 function wireReader() {
-  reader.init({ onChange: paintReader });
+  reader.init({ onChange: paintReader, onPasteChapter: (index) => openPasteChapter(index) });
 
   // Shared by the tap and swipe handlers below.
   const host = el('page-host');
@@ -10710,7 +10750,7 @@ function wireReader() {
    * the bars instead of moving the text. */
   // Not the scrub rail: it only takes a drag, and a drag is never a tap. A
   // tap on it is a tap on the page's right edge, which is what it looks like.
-  const onControl = (e) => !!e.target?.closest?.('#chapter-pad, #edge-hint');
+  const onControl = (e) => !!e.target?.closest?.('#chapter-pad, #edge-hint, .paste-chapter');
 
   host.addEventListener('touchstart', (e) => {
     if (e.touches.length !== 1 || onControl(e)) { moved = true; return; }

@@ -77,10 +77,12 @@ let scrubbing = false;
 /** How many chapters may sit in the DOM at once in endless mode. */
 const WINDOW = 5;
 
+let onPasteChapter = null;   // the app's: a chapter's "Paste this chapter's text" tapped
 export function init(handlers) {
   viewport = el('page-viewport');
   flow = el('page-flow');
   onChange = handlers.onChange || (() => {});
+  onPasteChapter = handlers.onPasteChapter || null;
 
   viewport.addEventListener('scroll', () => {
     if (state.mode !== 'scroll') return;
@@ -736,7 +738,86 @@ function chapterSection(chapter) {
   flattenLayoutIndents(section);
   hydrateImages(section, chapter.index);
   paintMarks(section, chapter.index);
+  /* A chapter with no text of its own -- a placeholder for one the site lacked, one
+   * that could not be downloaded, one blank on the site -- has nothing to select, so
+   * nothing to edit: its own button takes the text pasted from elsewhere. After the
+   * chapter's words, so no place in it is moved. */
+  if (awaitsText(chapter)) {
+    const pad = document.createElement('div');
+    pad.className = 'paste-chapter';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn paste-chapter-btn';
+    button.textContent = 'Paste this chapter’s text';
+    button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      onPasteChapter?.(chapter.index);
+    });
+    pad.appendChild(button);
+    section.appendChild(pad);
+  }
   return section;
+}
+
+/* Said in the chapter by web.js (placeholderChapter, missingChapter, the blank note). */
+const AWAITS_TEXT = /Placeholder — this chapter is missing|Missing — this chapter could not be downloaded|\[Blank on the site — this chapter has no text there/;
+/** A chapter that is a stand-in for its text, not the text: one to paste it into. */
+export function awaitsText(chapter) {
+  if (!chapter) return false;
+  if (chapter.placeholder || chapter.missing) return true;
+  if ((chapter.words || 0) > 120) return false;
+  return AWAITS_TEXT.test(chapterHtml(chapter));
+}
+
+/** Pasted text as a chapter's paragraphs: each line one, blank lines between paragraphs or not. */
+export function pastedHtml(text) {
+  const escape = (line) => line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(text || '').replace(/\r\n?/g, '\n').split('\n')
+    .map((line) => line.replace(/[ \t\u00a0]+/g, ' ').trim())
+    .filter(Boolean)
+    .map((line) => `<p>${escape(line)}</p>`)
+    .join('');
+}
+
+/**
+ * A chapter's text put in where it had none (awaitsText): the stand-in replaced in
+ * the book itself, as an edit is -- the export has it, and "Undo chapter's edits"
+ * brings the stand-in back. Returns its words, or null if there was nothing to put in.
+ */
+export async function pasteChapterText(index, text) {
+  const chapter = state.chapters.find((c) => c.index === index);
+  if (!chapter || !state.book) return null;
+  const html = pastedHtml(text);
+  if (!html) return null;
+  const was = chapterHtml(chapter);
+  const words = countBodyWords(bodyText(html));
+  const stored = await store.get('chapters', [state.book.id, index]);
+  if (!stored) return null;
+  const { placeholder, missing, ...rest } = stored;
+  // "Chapter 455 — placeholder (missing)" is Chapter 455 once its text is in.
+  const title = String(stored.title || '').replace(/\s*—\s*placeholder \(missing\)\s*$/, '') || stored.title;
+  const record = {
+    ...rest,
+    title,
+    html,
+    source: undefined,
+    words,
+    unedited: stored.unedited ?? was,
+    uneditedTitle: stored.uneditedTitle ?? stored.title,
+    // What it stood in as, for its undo to make it so again.
+    stoodIn: stored.stoodIn ?? { placeholder: !!placeholder, missing: !!missing },
+    editedAt: Date.now(),
+  };
+  await store.put('chapters', record);
+  delete chapter.placeholder;
+  delete chapter.missing;
+  Object.assign(chapter, { title, html, source: undefined, words, unedited: record.unedited, stoodIn: record.stoodIn, editedAt: record.editedAt });
+  const book = await store.get('books', state.book.id);
+  if (book) await store.put('books', { ...book, words: Math.max(0, (book.words || 0) + words - (stored.words || 0)), editedAt: record.editedAt });
+  // Its marks (rare, on a stand-in) are left where they fall; the screen stays where it is.
+  await reloadMarks();
+  repaintChapter(index);
+  return words;
 }
 
 /**
@@ -3627,11 +3708,14 @@ export async function undoChapterEdits(index = state.chapterIndex) {
   if (!stored) return false;
   const html = stored.unedited ?? chapter.unedited;
   const words = countBodyWords(bodyText(html));
-  const { unedited, editedAt, ...rest } = stored;
-  await store.put('chapters', { ...rest, html, source: undefined, words });
-  Object.assign(chapter, { html, source: undefined, words });
+  const { unedited, editedAt, stoodIn, uneditedTitle, ...rest } = stored;
+  const flags = { ...(stoodIn?.placeholder ? { placeholder: true } : {}), ...(stoodIn?.missing ? { missing: true } : {}),
+    ...(uneditedTitle != null ? { title: uneditedTitle } : {}) };
+  await store.put('chapters', { ...rest, ...flags, html, source: undefined, words });
+  Object.assign(chapter, { html, source: undefined, words, ...flags });
   delete chapter.unedited;
   delete chapter.editedAt;
+  delete chapter.stoodIn;
   const book = await store.get('books', state.book.id);
   if (book) await store.put('books', { ...book, words: Math.max(0, (book.words || 0) + words - (stored.words || 0)) });
   await reloadMarks();

@@ -540,7 +540,7 @@ await t('the pad is drawn on the reader, where it was put, and turns pages on in
   } finally {
     host.getBoundingClientRect = realRect;
   }
-  assert.match(app, /const onControl = \(e\) => !!e\.target\?\.closest\?\.\('#chapter-pad, #edge-hint'\)/);
+  assert.match(app, /const onControl = \(e\) => !!e\.target\?\.closest\?\.\('#chapter-pad, #edge-hint, \.paste-chapter'\)/);
 
   /* Held on the rail -- a long press on a word at the end of a line, to
    * highlight it -- is not a scrub. The rail used to jump on contact, so
