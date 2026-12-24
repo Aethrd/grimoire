@@ -1645,6 +1645,37 @@ await t('a Japanese web novel is written out as it reads: furigana, emphasis dot
   await store.deleteBook(bookId);
 });
 
+await t('every file in a written book is in its manifest -- its stylesheet too', async () => {
+  /* style.css was written, and every chapter linked to it, but the manifest never
+   * listed it: EpubCheck failed every exported book on it, and a strict reader may
+   * leave an undeclared stylesheet out. Each file in the zip, but the two every
+   * EPUB has outside it, is now listed, and each listed one is there. */
+  const JSZip = (await import('jszip')).default;
+  const store = await import(new URL('../app/src/main/assets/www/js/store.js', import.meta.url).href);
+  const epub = await import(new URL('../app/src/main/assets/www/js/epub.js', import.meta.url).href);
+  const bookId = await store.add('books', { title: 'Declared', addedAt: Date.now(),
+    coverBlob: new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4])], { type: 'image/jpeg' }) });
+  for (let i = 0; i < 3; i++) await store.put('chapters', { bookId, index: i, title: `Chapter ${i + 1}`, html: `<p>Words of chapter ${i + 1}.</p>`, words: 4 });
+  const { blob } = await epub.buildEpub(bookId);
+  const bytes = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(Buffer.from(reader.result));
+    reader.onerror = reject;
+    reader.readAsArrayBuffer(blob);
+  });
+  const archive = await JSZip.loadAsync(bytes);
+  const opf = await archive.file('OEBPS/content.opf').async('string');
+  assert.match(opf, /<item id="css" href="style\.css" media-type="text\/css"\/>/);
+  const listed = [...opf.matchAll(/<item [^>]*href="([^"]+)"/g)].map((m) => `OEBPS/${m[1]}`).sort();
+  const inZip = Object.keys(archive.files).filter((name) => !archive.files[name].dir
+    && !['mimetype', 'META-INF/container.xml', 'OEBPS/content.opf'].includes(name)).sort();
+  assert.deepEqual(listed, inZip);
+  // Ids once each.
+  const ids = [...opf.matchAll(/<item id="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(new Set(ids).size, ids.length);
+  await store.deleteBook(bookId);
+});
+
 await t('a written book is compressed', async () => {
   /* An EPUB is a zip, and a zip that stores rather than deflates is just a
    * container: a book came out roughly the size of its own markup. The

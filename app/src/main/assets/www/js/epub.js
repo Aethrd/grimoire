@@ -251,6 +251,11 @@ export async function buildEpub(bookId, { onProgress, title, author, size, parts
     + 'text-emphasis: filled sesame; -webkit-text-emphasis-position: over right; text-emphasis-position: over right; }\n'
     // A cover added in the app is a page of its own there, and here.
     + 'figure.grimoire-cover { margin: 0; text-align: center; page-break-after: always; break-after: page; }\n', TEXT);
+  /* Declared, as every file in the book must be. It was written, and every chapter
+   * linked to it, but it was never in the manifest: EpubCheck failed the book on
+   * it, and a strict reader (Apple Books, Kobo, Kindle conversion) may leave an
+   * undeclared stylesheet out -- the book in the reader's defaults instead. */
+  manifest.push('<item id="css" href="style.css" media-type="text/css"/>');
 
   const byHref = new Map(images.map((image) => [image.href, image]));
   for (const [href, name] of renamed) {
