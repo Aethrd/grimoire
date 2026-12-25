@@ -803,6 +803,11 @@
     <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20 20"/><path d="M7.5 10.5l2 2 3.5-4"/></svg>
     <span>Check</span>
   </button>
+  <!-- Run through a JSON file of edits: an editorial pass, or find → replace pairs (jsonedits.js). -->
+  <button data-act="jsonedit">
+    <svg viewBox="0 0 24 24"><path d="M8 4c-2 0-2 1.5-2 3v2c0 1.5-1 2-2 3 1 1 2 1.5 2 3v2c0 1.5 0 3 2 3"/><path d="M16 4c2 0 2 1.5 2 3v2c0 1.5 1 2 2 3-1 1-2 1.5-2 3v2c0 1.5 0 3-2 3"/><path d="M10 15l4-6"/></svg>
+    <span>Edits</span>
+  </button>
   <button data-act="vault">
     <svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
     <span>Vault</span>
@@ -861,6 +866,22 @@
       <button class="btn ghost" id="check-boundaries" title="Every chapter's last lines and the next one's first, as a text file">Boundaries</button>
       <button class="btn ghost" id="check-save">Save report</button>
       <button class="btn primary" id="check-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- A book run through a JSON file of edits: chosen, shown, then applied (jsonedits.js). -->
+<div class="sheet-scrim" id="jsonedit-sheet" hidden>
+  <div class="sheet check-sheet" role="dialog" aria-labelledby="jsonedit-title">
+    <p class="eyebrow" id="jsonedit-title">Edits from a file</p>
+    <p class="check-summary muted" id="jsonedit-summary"></p>
+    <div class="chip-row check-filter" id="jsonedit-filter" role="group" aria-label="Kinds of edit"></div>
+    <div class="check-list" id="jsonedit-list"></div>
+    <div class="sheet-actions check-actions">
+      <button class="btn ghost" id="jsonedit-undo" hidden>Undo last run</button>
+      <button class="btn ghost" id="jsonedit-pick">Choose file…</button>
+      <button class="btn ghost" id="jsonedit-close">Cancel</button>
+      <button class="btn primary" id="jsonedit-apply" hidden>Apply</button>
     </div>
   </div>
 </div>

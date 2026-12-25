@@ -12,6 +12,7 @@ import * as syosetu from './syosetu.js';
 import * as check from './check.js';
 import { nameWithFormat, chapterHtml, plainTextOf } from './parse.js';
 import * as glossary from './glossary.js';
+import * as jsonEdits from './jsonedits.js';
 import * as booktranslate from './booktranslate.js';
 import * as build from './build.js';
 import * as epub from './epub.js';
@@ -626,6 +627,215 @@ async function readIn(book, opts) {
   }
 }
 
+/* ── a book run through a JSON file of edits ─────────────────────────────
+ *
+ * An editorial pass (chapter, paragraph, find → replace) or find → replace
+ * pairs (jsonedits.js). Planned and shown first -- how many apply, which do
+ * not and why, examples -- with its kinds of edit to leave out; applied only
+ * on Apply, every chapter keeping what it was so the run can be undone.
+ */
+let jsonEditState = null;   // { book, file, plan, only: Set|null, categories: Map }
+
+const CATEGORY_NAMES = {
+  english_smoothing: 'Smoothing', grammar_punctuation: 'Grammar', mistranslation: 'Mistranslation',
+  terminology_consistency: 'Terms', omission_restored: 'Restored', added_or_wrong_content_removed: 'Removed',
+};
+const categoryName = (key) => CATEGORY_NAMES[key] || String(key || 'other').replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+
+async function openJsonEdits(book) {
+  const held = await store.get('books', book.id);
+  jsonEditState = { book: held || book, file: null, plan: null, only: null, categories: new Map() };
+  el('jsonedit-title').textContent = `Edits · ${library.displayTitle(book)}`;
+  paintJsonEdits();
+  el('jsonedit-sheet').hidden = false;
+}
+
+function closeJsonEdits() {
+  if (el('jsonedit-sheet').hidden) return false;
+  el('jsonedit-sheet').hidden = true;
+  jsonEditState = null;
+  el('jsonedit-list').replaceChildren();
+  return true;
+}
+
+function paintJsonEdits(working = '') {
+  const s = jsonEditState;
+  if (!s) return;
+  const summary = el('jsonedit-summary');
+  const list = el('jsonedit-list');
+  const filter = el('jsonedit-filter');
+  const run = s.book.lastEditRun;
+  el('jsonedit-undo').hidden = !run || !!s.plan;
+  if (run) el('jsonedit-undo').textContent = `Undo last run (${run.chapters.length} chapter${run.chapters.length === 1 ? '' : 's'})`;
+  el('jsonedit-apply').hidden = !s.plan || !s.plan.chapters.length;
+  el('jsonedit-pick').textContent = s.plan ? 'Another file…' : 'Choose file…';
+  filter.replaceChildren();
+  list.replaceChildren();
+  if (working) { summary.textContent = working; return; }
+  if (!s.plan) {
+    summary.textContent = 'Choose a JSON file of edits: an editorial pass that lists chapters, paragraphs and find → replace for each, '
+      + 'or a list of find → replace pairs for the whole book. You will see what it would change before anything is changed.'
+      + (run ? ` Last run: ${run.file}, ${run.edits.toLocaleString()} edit${run.edits === 1 ? '' : 's'} in ${run.chapters.length} chapters.` : '');
+    return;
+  }
+  const p = s.plan;
+  const failed = p.failed.length;
+  summary.textContent = p.kind === 'chapters'
+    ? `${p.file}: ${p.done.toLocaleString()} edit${p.done === 1 ? '' : 's'} will apply in ${p.chapters.length} chapter${p.chapters.length === 1 ? '' : 's'}`
+      + (failed ? ` · ${failed.toLocaleString()} cannot (listed first, left as they are)` : ' · every edit found')
+      + (p.unmatched.length ? ` · ${p.unmatched.length} chapter${p.unmatched.length === 1 ? '' : 's'} of the file not in this book` : '')
+      + '. Each chapter keeps what it was: “Undo last run” puts the book back.'
+    : `${p.file}: ${p.done.toLocaleString()} replacement${p.done === 1 ? '' : 's'} in ${p.chapters.length} chapter${p.chapters.length === 1 ? '' : 's'}. “Undo last run” puts the book back.`;
+  // Kinds of edit, each to keep or leave out.
+  if (p.kind === 'chapters' && s.categories.size > 1) {
+    for (const [key, count] of [...s.categories].sort((a, b) => b[1] - a[1])) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'chip';
+      const on = !s.only || s.only.has(key);
+      chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+      chip.textContent = `${on ? '✓ ' : ''}${categoryName(key)} ${count.toLocaleString()}`;
+      chip.onclick = () => {
+        const only = new Set(s.only || s.categories.keys());
+        if (only.has(key)) only.delete(key); else only.add(key);
+        if (!only.size) return;
+        s.only = only.size === s.categories.size ? null : only;
+        replanJsonEdits();
+      };
+      filter.appendChild(chip);
+    }
+  }
+  const head = (text) => {
+    const h = document.createElement('p');
+    h.className = 'check-head';
+    h.textContent = text;
+    list.appendChild(h);
+  };
+  const item = (sev, where, text, ex) => {
+    const row = document.createElement('div');
+    row.className = 'check-item';
+    row.dataset.sev = sev;
+    row.innerHTML = '<span class="sev"></span><span class="what"></span>';
+    row.querySelector('.sev').textContent = sev;
+    row.querySelector('.what').innerHTML = `<span class="where"></span> <span class="txt"></span>`;
+    row.querySelector('.where').textContent = where;
+    row.querySelector('.txt').textContent = text;
+    if (ex) {
+      const e = document.createElement('span');
+      e.className = 'ex';
+      e.textContent = ex;
+      row.appendChild(e);
+    }
+    list.appendChild(row);
+  };
+  // Chapters by the number the file gives them (its "chapter"), as it is read beside the file.
+  const chapterName = (n) => `Chapter ${n}`;
+  if (failed) {
+    head(`Cannot apply · ${failed}`);
+    for (const f of p.failed.slice(0, 200)) {
+      item('✗', f.chapter != null ? `${chapterName(f.chapter)} · ${f.id || ''}` : (f.id || ''), f.why, f.find ? `“${f.find.slice(0, 140)}${f.find.length > 140 ? '…' : ''}”` : '');
+    }
+    if (failed > 200) item('·', '', `and ${failed - 200} more`, '');
+  }
+  if (p.kind === 'pairs') {
+    head('Pairs');
+    p.pairs.forEach((pair, i) => item(p.counts[i] ? '✓' : '·', `${p.counts[i].toLocaleString()}×`, `${pair.find} → ${pair.replace || '(removed)'}`, ''));
+  }
+  head(`Will change · ${p.chapters.length} chapter${p.chapters.length === 1 ? '' : 's'}`);
+  let shown = 0;
+  for (const change of p.chapters) {
+    if (shown >= 150) { item('·', '', `and ${p.chapters.length - shown} more chapters`, ''); break; }
+    shown += 1;
+    const examples = (change.done || []).slice(0, 3)
+      .map((d) => `− ${d.before || ''}\n+ ${d.after || ''}`).join('\n\n');
+    const n = p.kind === 'chapters' ? change.done.length : change.total;
+    const name = change.chapter != null ? chapterName(change.chapter) : (change.title || chapterName(change.index + 1));
+    const renamed = change.newTitle && change.newTitle !== change.title ? `title now “${change.newTitle}” · ` : '';
+    item('✓', name, `${renamed}${n} edit${n === 1 ? '' : 's'}`, examples);
+  }
+}
+
+async function replanJsonEdits() {
+  const s = jsonEditState;
+  if (!s?.file) return;
+  paintJsonEdits('Reading the book against the file…');
+  try {
+    s.plan = await jsonEdits.planBook(s.book, s.file, {
+      only: s.only,
+      onProgress: (f) => { el('jsonedit-summary').textContent = `Reading the book against the file… ${Math.round(f * 100)}%`; },
+    });
+  } catch (error) {
+    s.plan = null;
+    console.warn('json edits: plan failed', error);
+    toast(`Could not read the book against that file: ${error.message || error}`, 6000, { kind: 'failed' });
+  }
+  if (jsonEditState === s) paintJsonEdits();
+}
+
+function wireJsonEdits() {
+  el('jsonedit-close').onclick = () => closeJsonEdits();
+  el('jsonedit-sheet').onclick = (e) => { if (e.target === el('jsonedit-sheet')) closeJsonEdits(); };
+  el('jsonedit-pick').onclick = () => {
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    // Typed loosely on purpose: a .json through a chat app is often "some file".
+    picker.accept = 'application/json,text/plain,application/octet-stream,.json,.txt';
+    picker.onchange = async () => {
+      const chosen = picker.files?.[0];
+      const s = jsonEditState;
+      if (!chosen || !s) return;
+      try {
+        const text = await (typeof chosen.text === 'function' ? chosen.text() : new Response(chosen).text());
+        s.file = jsonEdits.readEditFile(text, chosen.name);
+      } catch (error) {
+        toast(`That file cannot be used: ${error.message || error}`, 6000, { kind: 'failed' });
+        return;
+      }
+      s.only = null;
+      s.categories = new Map();
+      if (s.file.kind === 'chapters') {
+        for (const entry of s.file.chapters) for (const e of entry.edits) s.categories.set(e.category || 'other', (s.categories.get(e.category || 'other') || 0) + 1);
+      }
+      await replanJsonEdits();
+    };
+    picker.click();
+  };
+  el('jsonedit-apply').onclick = async () => {
+    const s = jsonEditState;
+    if (!s?.plan?.chapters.length) return;
+    const plan = s.plan;
+    el('jsonedit-apply').disabled = true;
+    paintJsonEdits('Applying…');
+    try {
+      const run = await jsonEdits.applyPlan(s.book, plan, {
+        onProgress: (f) => { el('jsonedit-summary').textContent = `Applying… ${Math.round(f * 100)}%`; },
+      });
+      if (reader.state.book?.id === s.book.id) readerStale = { bookId: s.book.id, land: null };
+      closeJsonEdits();
+      await refreshShelf();
+      toast(`${run.edits.toLocaleString()} edit${run.edits === 1 ? '' : 's'} applied in ${run.chapters.length} chapter${run.chapters.length === 1 ? '' : 's'}`
+        + (plan.failed.length ? ` · ${plan.failed.length} could not be (left as they were)` : '')
+        + ' — long-press the book, Edits, to undo', 7000, { kind: 'done' });
+    } catch (error) {
+      console.warn('json edits: apply failed', error);
+      toast(`The edits could not all be saved: ${error.message || error}`, 7000, { kind: 'failed' });
+      paintJsonEdits();
+    } finally {
+      el('jsonedit-apply').disabled = false;
+    }
+  };
+  el('jsonedit-undo').onclick = async () => {
+    const s = jsonEditState;
+    if (!s?.book.lastEditRun) return;
+    const { restored, kept } = await jsonEdits.undoRun(s.book);
+    if (reader.state.book?.id === s.book.id) readerStale = { bookId: s.book.id, land: null };
+    closeJsonEdits();
+    await refreshShelf();
+    toast(`${restored} chapter${restored === 1 ? '' : 's'} put back as they were`
+      + (kept ? ` · ${kept} changed since, left as they are` : ''), 6000, { kind: 'done' });
+  };
+}
+
 /* ── a book's glossary ─────────────────────────────────────────────────
  *
  * Its names and terms, and how each is translated (glossary.js): edited here
@@ -1013,7 +1223,7 @@ function paintSelection() {
   for (const button of el('select-actions').children) {
     const act = button.dataset.act;
     // Details works for several books too: their folder and status. Check reads one book.
-    const single = act === 'open' || act === 'check';
+    const single = act === 'open' || act === 'check' || act === 'jsonedit';
     button.disabled = single ? count !== 1 : count === 0;
   }
 }
@@ -1126,6 +1336,11 @@ function wireSelection() {
     translate: () => oneSelected({ text: 'Choose one book to translate', verb: 'Translate which edition?' }, (book) => {
       clearSelection();
       return openTranslateBook(book);
+    }),
+    // Run through a JSON file of edits, shown before anything changes (openJsonEdits).
+    jsonedit: () => oneSelected({ text: 'Choose one book to edit from a file', verb: 'Edit which edition?' }, (book) => {
+      clearSelection();
+      return openJsonEdits(book);
     }),
     check: () => oneSelected({ text: 'Choose one book to check', verb: 'Check which edition?' }, (book) => {
       clearSelection();
@@ -14361,6 +14576,7 @@ window.Grimoire = {
     // Picking for Build is a mode, and back leaves it -- to the build.
     if (buildPicks) { endPicking(); show('workshop'); return true; }
     if (closeGlossary()) return true;
+    if (closeJsonEdits()) return true;
     if (closeCoverPick()) return true;
     if (tags.closeTagPicker()) return true;
     if (!el('ocr-sheet').hidden) { closeOcr(); return true; }
@@ -14586,6 +14802,7 @@ async function boot() {
   wireReader();
   wireSwipeBetweenTabs();
   wireSelection();
+  wireJsonEdits();
   wireAnnotations();
   wireDesk();
   wireWorkshop();
