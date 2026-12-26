@@ -875,6 +875,10 @@
   <div class="sheet check-sheet" role="dialog" aria-labelledby="jsonedit-title">
     <p class="eyebrow" id="jsonedit-title">Edits from a file</p>
     <p class="check-summary muted" id="jsonedit-summary"></p>
+    <!-- Apply without scrolling through every change first: the same as the one below. -->
+    <div class="jsonedit-top" id="jsonedit-top" hidden>
+      <button class="btn primary" id="jsonedit-apply-top">Apply</button>
+    </div>
     <div class="chip-row check-filter" id="jsonedit-filter" role="group" aria-label="Kinds of edit"></div>
     <div class="check-list" id="jsonedit-list"></div>
     <div class="sheet-actions check-actions">

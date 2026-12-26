@@ -3195,3 +3195,6 @@ details.auto-backup[open] > summary { margin-bottom: 6px; }
 .edit-sheet .edit-note { font-size: 12px; margin: 8px 2px 0; }
 .edit-sheet .sheet-actions { flex-wrap: wrap; gap: 8px; }
 #edit-undo { margin-right: auto; }
+/* Edits from a file: Apply at the top as well as below the list (app.js paintJsonEdits). */
+.jsonedit-top { display: flex; justify-content: flex-end; margin: 0.2rem 0 0.6rem; }
+.jsonedit-top[hidden] { display: none; }

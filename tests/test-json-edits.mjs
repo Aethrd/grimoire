@@ -179,6 +179,10 @@ await t('long-pressed, a book has Edits: a file chosen, what it would do shown, 
   assert.match(app, /s\.plan = await jsonEdits\.planBook\(s\.book, s\.file, \{/);
   assert.match(app, /const run = await jsonEdits\.applyPlan\(s\.book, plan, \{/);
   assert.match(app, /await jsonEdits\.undoRun\(s\.book\);/);
+  // Apply at the top too, so the list need not be scrolled first: the same action, shown together.
+  assert.match(html, /id="jsonedit-summary"><\/p>\s*<!--[^>]*-->\s*<div class="jsonedit-top" id="jsonedit-top" hidden>\s*<button class="btn primary" id="jsonedit-apply-top">Apply<\/button>/);
+  assert.match(app, /el\('jsonedit-top'\)\.hidden = el\('jsonedit-apply'\)\.hidden;/);
+  assert.match(app, /el\('jsonedit-apply'\)\.onclick = applyEdits;\s*el\('jsonedit-apply-top'\)\.onclick = applyEdits;/);
   assert.match(app, /if \(closeJsonEdits\(\)\) return true;/);
 });
 

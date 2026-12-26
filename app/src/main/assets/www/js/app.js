@@ -668,6 +668,7 @@ function paintJsonEdits(working = '') {
   el('jsonedit-undo').hidden = !run || !!s.plan;
   if (run) el('jsonedit-undo').textContent = `Undo last run (${run.chapters.length} chapter${run.chapters.length === 1 ? '' : 's'})`;
   el('jsonedit-apply').hidden = !s.plan || !s.plan.chapters.length;
+  el('jsonedit-top').hidden = el('jsonedit-apply').hidden;
   el('jsonedit-pick').textContent = s.plan ? 'Another file…' : 'Choose file…';
   filter.replaceChildren();
   list.replaceChildren();
@@ -800,11 +801,12 @@ function wireJsonEdits() {
     };
     picker.click();
   };
-  el('jsonedit-apply').onclick = async () => {
+  const applyEdits = async () => {
     const s = jsonEditState;
-    if (!s?.plan?.chapters.length) return;
+    if (!s?.plan?.chapters.length || el('jsonedit-apply').disabled) return;
     const plan = s.plan;
     el('jsonedit-apply').disabled = true;
+    el('jsonedit-apply-top').disabled = true;
     paintJsonEdits('Applying…');
     try {
       const run = await jsonEdits.applyPlan(s.book, plan, {
@@ -822,8 +824,12 @@ function wireJsonEdits() {
       paintJsonEdits();
     } finally {
       el('jsonedit-apply').disabled = false;
+      el('jsonedit-apply-top').disabled = false;
     }
   };
+  // Two Apply buttons, one at the top so the list needs no scrolling first: one action.
+  el('jsonedit-apply').onclick = applyEdits;
+  el('jsonedit-apply-top').onclick = applyEdits;
   el('jsonedit-undo').onclick = async () => {
     const s = jsonEditState;
     if (!s?.book.lastEditRun) return;
